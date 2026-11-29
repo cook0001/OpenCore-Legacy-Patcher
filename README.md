@@ -50,9 +50,31 @@ This project is offered on an AS-IS basis, we do not guarantee support for any i
   * Keep in mind that the Discord server is maintained by the community, so we ask everyone to be respectful.
   * Please review our docs on [how to debug with OpenCore](https://dortania.github.io/OpenCore-Legacy-Patcher/DEBUG.html) to gather important information to help others with troubleshooting.
 
-## Running from source
+## Running from source & Building
 
 To run the project from source, see here: [Build and run from source](./SOURCE.md)
+
+This repository builds two separate release variants from `main`:
+
+* **Standard OCLP** (`OpenCore-Patcher.pkg`, `OpenCore-Patcher.app.zip`, `AutoPkg-Assets.pkg`): regular OpenCore Legacy Patcher without offline Recovery bundling.
+* **OCPBP-bundled OCLP** (`OpenCore-Patcher-OCPBP.pkg`, `OpenCore-Patcher-OCPBP.app.zip`, `AutoPkg-Assets-OCPBP.pkg`, `ocpbp-macos-universal2.zip`): includes the 3-partition offline Recovery USB creator and standalone headless `ocpbp` CLI/TUI. For the full Recovery workflow guide and OCPBP progress updates, see [ocpbp.patchcraft.dev](https://ocpbp.patchcraft.dev/) and [docs/OCPBP-ARCHITECTURE.md](./docs/OCPBP-ARCHITECTURE.md).
+
+```bash
+# Standard OCLP build
+python3 Build-Project.command --build-variant standard
+
+# OCPBP-bundled OCLP + standalone ocpbp build
+python3 Build-Project.command --build-variant ocpbp
+
+# Build both variants
+python3 Build-Project.command --build-variant all
+```
+
+To test the OCPBP GUI workflow directly when running from source:
+
+```bash
+OCLP_ENABLE_OCPBP=1 python3 OpenCore-Patcher-GUI.command
+```
 
 ## Credits
 

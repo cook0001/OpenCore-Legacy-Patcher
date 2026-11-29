@@ -5,6 +5,7 @@ validation.py: Validation class for the patcher
 import atexit
 import logging
 import subprocess
+import time
 
 from pathlib import Path
 
@@ -173,29 +174,45 @@ class PatcherValidation:
 
     def _unmount_dmg(self) -> None:
         """
-        Unmounts the Universal-Binaries.dmg
+        Unmounts Universal-Binaries.dmg (with retry on transient EBUSY) and cleans up shadow overlay.
         """
-        if Path(self.constants.payload_path / Path("Universal-Binaries_overlay")).exists():
-            subprocess.run(
-                [
-                    "/bin/rm", "-f", Path(self.constants.payload_path / Path("Universal-Binaries_overlay"))
-                ],
-                stdout=subprocess.PIPE, stderr=subprocess.STDOUT
-            )
-        if Path(self.constants.payload_path / Path("Universal-Binaries")).exists():
-            output = subprocess.run(
-                [
-                    "/usr/bin/hdiutil", "detach", Path(self.constants.payload_path / Path("Universal-Binaries")),
-                    "-force"
-                ],
-                stdout=subprocess.PIPE, stderr=subprocess.STDOUT
-            )
+        mount_point = Path(self.constants.payload_path / Path("Universal-Binaries"))
+        overlay_path = Path(self.constants.payload_path / Path("Universal-Binaries_overlay"))
 
-            if output.returncode != 0:
+        if mount_point.is_mount():
+            output = None
+            for attempt in range(5):
+                output = subprocess.run(
+                    [
+                        "/usr/bin/hdiutil", "detach", mount_point,
+                        "-force"
+                    ],
+                    stdout=subprocess.PIPE, stderr=subprocess.STDOUT
+                )
+                if output.returncode == 0 or not mount_point.is_mount():
+                    break
+                if attempt < 4:
+                    time.sleep(1)
+
+            if output is not None and output.returncode != 0 and mount_point.is_mount():
                 logging.info("Failed to unmount Universal-Binaries.dmg")
                 subprocess_wrapper.log(output)
 
                 raise Exception("Failed to unmount Universal-Binaries.dmg")
+
+        if mount_point.is_dir() and not mount_point.is_mount():
+            try:
+                mount_point.rmdir()
+            except OSError:
+                pass
+
+        if overlay_path.exists():
+            subprocess.run(
+                [
+                    "/bin/rm", "-f", overlay_path
+                ],
+                stdout=subprocess.PIPE, stderr=subprocess.STDOUT
+            )
 
 
     def _validate_sys_patch(self) -> None:
@@ -234,42 +251,23 @@ class PatcherValidation:
         logging.info("Mounted Universal-Binaries.dmg")
 
         atexit.register(self._unmount_dmg)
+        try:
+            for supported_os in [os_data.os_data.big_sur, os_data.os_data.monterey, os_data.os_data.ventura, os_data.os_data.sonoma, os_data.os_data.sequoia, os_data.os_data.tahoe]:
+                for i in range(0, 10):
+                    self._validate_root_patch_files(supported_os, i)
 
-        for supported_os in [os_data.os_data.big_sur, os_data.os_data.monterey, os_data.os_data.ventura, os_data.os_data.sonoma, os_data.os_data.sequoia, os_data.os_data.tahoe]:
-            for i in range(0, 10):
-                self._validate_root_patch_files(supported_os, i)
+            logging.info("Validating SNB Board ID patcher")
+            self.constants.computer.reported_board_id = "Mac-7BA5B2DFE22DDD8C"
+            sys_patch_helpers.SysPatchHelpers(self.constants).snb_board_id_patch(self.constants.payload_local_binaries_root_path)
 
-        logging.info("Validating SNB Board ID patcher")
-        self.constants.computer.reported_board_id = "Mac-7BA5B2DFE22DDD8C"
-        sys_patch_helpers.SysPatchHelpers(self.constants).snb_board_id_patch(self.constants.payload_local_binaries_root_path)
+            logging.info("Validating Broadwell IGC HalfPromotion patcher")
+            sys_patch_helpers.SysPatchHelpers(self.constants).bdw_igc_half_promotion_patch(self.constants.payload_local_binaries_root_path)
 
-        logging.info("Validating Broadwell IGC HalfPromotion patcher")
-        sys_patch_helpers.SysPatchHelpers(self.constants).bdw_igc_half_promotion_patch(self.constants.payload_local_binaries_root_path)
-
-        if self.verify_unused_files is True:
-            self._find_unused_files()
-
-        # unmount the dmg
-        output = subprocess.run(
-            [
-                "/usr/bin/hdiutil", "detach", Path(self.constants.payload_path / Path("Universal-Binaries")),
-                "-force"
-            ],
-            stdout=subprocess.PIPE, stderr=subprocess.STDOUT
-        )
-
-        if output.returncode != 0:
-            logging.info("Failed to unmount Universal-Binaries.dmg")
-            subprocess_wrapper.log(output)
-
-            raise Exception("Failed to unmount Universal-Binaries.dmg")
-
-        subprocess.run(
-            [
-                "/bin/rm", "-f", Path(self.constants.payload_path / Path("Universal-Binaries_overlay"))
-            ],
-            stdout=subprocess.PIPE, stderr=subprocess.STDOUT
-        )
+            if self.verify_unused_files is True:
+                self._find_unused_files()
+        finally:
+            self._unmount_dmg()
+            atexit.unregister(self._unmount_dmg)
 
 
     def _find_unused_files(self) -> None:

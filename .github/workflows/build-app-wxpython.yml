@@ -2,35 +2,28 @@ name: CI - Build wxPython
 
 on:
   push:
+    branches:
+      - main
     paths-ignore:
       - 'docs/**'
+      - 'README.md'
+  pull_request:
+    branches:
+      - main
   workflow_dispatch:
   release:
-    types: [published]
+    types: [published, prereleased]
 
 jobs:
-  build:
-    name: Build wxPython
-    runs-on: x86_64_monterey
-    if: github.repository_owner == 'dortania'
+  build-app-wxpython:
+    name: Build Standard & OCPBP Universal2
+    runs-on: macos-latest
+    permissions:
+      contents: write
 
     env:
-      # GitHub Information
-      branch: ${{ github.ref }}
-      commiturl: ${{ github.event.head_commit.url }}${{ github.event.release.html_url }}
-      commitdate: ${{ github.event.head_commit.timestamp }}${{ github.event.release.published_at }}
-
-      # Analytics
-      ANALYTICS_KEY: ${{ secrets.ANALYTICS_KEY }}
-      ANALYTICS_SITE: ${{ secrets.ANALYTICS_SITE }}
-
-      # App Signing
       ORG_MAC_DEVELOPER_ID_APPLICATION_IDENTITY: ${{ secrets.ORG_MAC_DEVELOPER_ID_APPLICATION_IDENTITY }}
-
-      # PKG Signing
       ORG_MAC_DEVELOPER_ID_INSTALLER_IDENTITY: ${{ secrets.ORG_MAC_DEVELOPER_ID_INSTALLER_IDENTITY }}
-
-      # Notarization
       ORG_MAC_NOTARIZATION_TEAM_ID: ${{ secrets.ORG_MAC_NOTARIZATION_TEAM_ID }}
       ORG_MAC_NOTARIZATION_APPLE_ID: ${{ secrets.ORG_MAC_NOTARIZATION_APPLE_ID }}
       ORG_MAC_NOTARIZATION_PASSWORD: ${{ secrets.ORG_MAC_NOTARIZATION_PASSWORD }}
@@ -38,93 +31,201 @@ jobs:
     steps:
       - uses: actions/checkout@v4
 
-      # - name: Import Application Signing Certificate
-      #   uses: dhinakg/import-codesign-certs@master
-      #   with:
-      #     p12-file-base64: ${{ secrets.ORG_MAC_DEVELOPER_ID_APPLICATION_CERT_P12_BASE64 }}
-      #     p12-password: ${{ secrets.ORG_MAC_DEVELOPER_ID_APPLICATION_CERT_P12_PASSWORD }}
+      - name: Install Universal2 Python 3.11
+        run: |
+          PYTHON_BIN="/Library/Frameworks/Python.framework/Versions/3.11/bin/python3"
+          if [ ! -x "$PYTHON_BIN" ]; then
+            curl -fsSL -o /tmp/python-3.11.9-macos11.pkg https://www.python.org/ftp/python/3.11.9/python-3.11.9-macos11.pkg
+            sudo installer -pkg /tmp/python-3.11.9-macos11.pkg -target /
+            rm -f /tmp/python-3.11.9-macos11.pkg
+          fi
+          "$PYTHON_BIN" --version
+          lipo -archs /Library/Frameworks/Python.framework/Versions/3.11/Resources/Python.app/Contents/MacOS/Python
 
-      # - name: Import Installer Signing Certificate
-      #   uses: dhinakg/import-codesign-certs@master
-      #   with:
-      #     p12-file-base64: ${{ secrets.ORG_MAC_DEVELOPER_ID_INSTALLER_CERT_P12_BASE64 }}
-      #     p12-password: ${{ secrets.ORG_MAC_DEVELOPER_ID_INSTALLER_CERT_P12_PASSWORD }}
+      - name: Install Universal2 Dependencies
+        env:
+          ARCHFLAGS: "-arch x86_64 -arch arm64"
+        run: |
+          PYTHON_BIN="/Library/Frameworks/Python.framework/Versions/3.11/bin/python3"
+          "$PYTHON_BIN" -m pip install --upgrade pip
+          "$PYTHON_BIN" -m pip install -r requirements.txt
+          "$PYTHON_BIN" -m pip uninstall -y charset-normalizer || true
+          mkdir -p /tmp/universal2_wheels
+          "$PYTHON_BIN" -m pip download --dest /tmp/universal2_wheels --platform macosx_10_9_universal2 --only-binary=:all: charset-normalizer
+          "$PYTHON_BIN" -m pip install /tmp/universal2_wheels/charset_normalizer-*.whl
+          rm -rf /tmp/universal2_wheels
 
-      # - name: Install Dependencies
-      #   run: /Library/Frameworks/Python.framework/Versions/3.11/bin/python3 -m pip install -r requirements.txt
+      - name: Run Unit Test Suite
+        run: /Library/Frameworks/Python.framework/Versions/3.11/bin/python3 -m unittest discover -s tests -v
 
-      # - name: Force Universal2 charset for Python
-      #   run: |
-      #     /Library/Frameworks/Python.framework/Versions/3.11/bin/python3 -m pip uninstall -y charset_normalizer
-      #     /Library/Frameworks/Python.framework/Versions/3.11/bin/python3 -m pip download --platform macosx_10_9_universal2 --only-binary=:all: charset-normalizer
-      #     /Library/Frameworks/Python.framework/Versions/3.11/bin/python3 -m pip install charset_normalizer-*-macosx_10_9_universal2.whl
+      - name: Validate Patcher Builds
+        run: |
+          PYTHON_BIN="/Library/Frameworks/Python.framework/Versions/3.11/bin/python3"
+          "$PYTHON_BIN" OpenCore-Patcher-GUI.command --validate
+          "$PYTHON_BIN" ocpbp_cli.py --validate
 
-      - name: Prepare Assets (--prepare-assets)
-        run: >
-          /Library/Frameworks/Python.framework/Versions/3.11/bin/python3 Build-Project.command
-          --run-as-individual-steps --reset-dmg-cache
-          --prepare-assets
+      - name: Import Developer ID Certificates
+        env:
+          APP_CERT_B64: ${{ secrets.ORG_MAC_DEVELOPER_ID_APPLICATION_CERT_P12_BASE64 }}
+          APP_CERT_PASS: ${{ secrets.ORG_MAC_DEVELOPER_ID_APPLICATION_CERT_P12_PASSWORD }}
+          INST_CERT_B64: ${{ secrets.ORG_MAC_DEVELOPER_ID_INSTALLER_CERT_P12_BASE64 }}
+          INST_CERT_PASS: ${{ secrets.ORG_MAC_DEVELOPER_ID_INSTALLER_CERT_P12_PASSWORD }}
+        run: |
+          if [ -z "$APP_CERT_B64" ] && [ -z "$INST_CERT_B64" ]; then
+            echo "No signing certificates configured; building unsigned artifacts."
+            exit 0
+          fi
+          KEYCHAIN_PATH="$RUNNER_TEMP/oclp-signing.keychain-db"
+          KEYCHAIN_PASS="$(uuidgen)"
+          security create-keychain -p "$KEYCHAIN_PASS" "$KEYCHAIN_PATH"
+          security set-keychain-settings -lut 21600 "$KEYCHAIN_PATH"
+          security unlock-keychain -p "$KEYCHAIN_PASS" "$KEYCHAIN_PATH"
 
-      - name: Prepare Application (--prepare-application)
-        run: >
-          /Library/Frameworks/Python.framework/Versions/3.11/bin/python3 Build-Project.command
-          --application-signing-identity "${{ env.ORG_MAC_DEVELOPER_ID_APPLICATION_IDENTITY }}"
-          --notarization-apple-id "${{ env.ORG_MAC_NOTARIZATION_APPLE_ID }}" --notarization-password "${{ env.ORG_MAC_NOTARIZATION_PASSWORD }}" --notarization-team-id "${{ env.ORG_MAC_NOTARIZATION_TEAM_ID }}"
-          --git-branch "${{ env.branch }}" --git-commit-url "${{ env.commiturl }}" --git-commit-date "${{ env.commitdate }}"
-          --analytics-key "${{ env.ANALYTICS_KEY }}" --analytics-endpoint "${{ env.ANALYTICS_SITE }}"
-          --reset-pyinstaller-cache
-          --run-as-individual-steps
-          --prepare-application
+          if [ -n "$APP_CERT_B64" ]; then
+            printf '%s' "$APP_CERT_B64" | base64 --decode > "$RUNNER_TEMP/app_cert.p12"
+            security import "$RUNNER_TEMP/app_cert.p12" -P "$APP_CERT_PASS" -A -t cert -f pkcs12 -k "$KEYCHAIN_PATH"
+            rm -f "$RUNNER_TEMP/app_cert.p12"
+          fi
 
-      - name: Prepare Package (--prepare-package)
-        run: >
-          /Library/Frameworks/Python.framework/Versions/3.11/bin/python3 Build-Project.command
-          --installer-signing-identity "${{ env.ORG_MAC_DEVELOPER_ID_INSTALLER_IDENTITY }}"
-          --notarization-apple-id "${{ env.ORG_MAC_NOTARIZATION_APPLE_ID }}" --notarization-password "${{ env.ORG_MAC_NOTARIZATION_PASSWORD }}" --notarization-team-id "${{ env.ORG_MAC_NOTARIZATION_TEAM_ID }}"
-          --run-as-individual-steps
-          --prepare-package
+          if [ -n "$INST_CERT_B64" ]; then
+            printf '%s' "$INST_CERT_B64" | base64 --decode > "$RUNNER_TEMP/inst_cert.p12"
+            security import "$RUNNER_TEMP/inst_cert.p12" -P "$INST_CERT_PASS" -A -t cert -f pkcs12 -k "$KEYCHAIN_PATH"
+            rm -f "$RUNNER_TEMP/inst_cert.p12"
+          fi
 
-      - name: Upload AutoPkg Package to Artifacts
+          security set-key-partition-list -S apple-tool:,apple:,codesign: -s -k "$KEYCHAIN_PASS" "$KEYCHAIN_PATH"
+          security list-keychains -d user -s "$KEYCHAIN_PATH" $(security list-keychains -d user | tr -d '"')
+          security default-keychain -d user -s "$KEYCHAIN_PATH"
+          security find-identity -v "$KEYCHAIN_PATH"
+
+      - name: Build Standard and OCPBP Variants
+        run: |
+          PYTHON_BIN="/Library/Frameworks/Python.framework/Versions/3.11/bin/python3"
+          COMMIT_URL="${{ github.server_url }}/${{ github.repository }}/commit/${{ github.sha }}"
+          COMMIT_DATE="$(git show -s --format=%ci HEAD)"
+          BUILD_ARGS=(
+            --build-variant all
+            --git-branch "${{ github.ref }}"
+            --git-commit-url "${COMMIT_URL}"
+            --git-commit-date "${COMMIT_DATE}"
+          )
+          if [ -n "$ORG_MAC_DEVELOPER_ID_APPLICATION_IDENTITY" ] && [ -n "$ORG_MAC_NOTARIZATION_APPLE_ID" ] && [ -n "$ORG_MAC_NOTARIZATION_PASSWORD" ] && [ -n "$ORG_MAC_NOTARIZATION_TEAM_ID" ]; then
+            BUILD_ARGS+=(
+              --application-signing-identity "$ORG_MAC_DEVELOPER_ID_APPLICATION_IDENTITY"
+              --installer-signing-identity "$ORG_MAC_DEVELOPER_ID_INSTALLER_IDENTITY"
+              --notarization-apple-id "$ORG_MAC_NOTARIZATION_APPLE_ID"
+              --notarization-password "$ORG_MAC_NOTARIZATION_PASSWORD"
+              --notarization-team-id "$ORG_MAC_NOTARIZATION_TEAM_ID"
+            )
+          fi
+          "$PYTHON_BIN" Build-Project.command "${BUILD_ARGS[@]}"
+
+      - name: Verify Universal2 Architectures, Variant Isolation & Signatures
+        run: |
+          for bin in \
+            dist/ocpbp \
+            dist/OpenCore-Patcher.app/Contents/MacOS/OpenCore-Patcher \
+            dist/ocpbp-variant/OpenCore-Patcher.app/Contents/MacOS/OpenCore-Patcher \
+            dist/ocpbp-variant/OpenCore-Patcher.app/Contents/MacOS/ocpbp; do
+            archs="$(lipo -archs "$bin")"
+            echo "$bin: $archs"
+            if [[ "$archs" != *"x86_64"* || "$archs" != *"arm64"* ]]; then
+              echo "Expected universal2 (x86_64 + arm64) architectures for $bin, got: $archs" >&2
+              exit 1
+            fi
+          done
+
+          if [ -e dist/OpenCore-Patcher.app/Contents/MacOS/ocpbp ]; then
+            echo "Standard OpenCore-Patcher.app must not bundle Contents/MacOS/ocpbp" >&2
+            exit 1
+          fi
+
+          /Library/Frameworks/Python.framework/Versions/3.11/bin/python3 - <<'PY'
+          import plistlib
+          from pathlib import Path
+
+          std = plistlib.loads(Path("dist/OpenCore-Patcher.app/Contents/Info.plist").read_bytes())
+          ocp = plistlib.loads(Path("dist/ocpbp-variant/OpenCore-Patcher.app/Contents/Info.plist").read_bytes())
+          assert std.get("OCPBPEnabled") is False, f"Expected standard OCPBPEnabled=False, got {std.get('OCPBPEnabled')}"
+          assert "OCPBPVersion" not in std, "Standard build must not define OCPBPVersion"
+          assert ocp.get("OCPBPEnabled") is True, f"Expected OCPBP OCPBPEnabled=True, got {ocp.get('OCPBPEnabled')}"
+          assert ocp.get("OCPBPVersion"), "OCPBP build must define OCPBPVersion"
+          PY
+
+          if [ -n "$ORG_MAC_DEVELOPER_ID_APPLICATION_IDENTITY" ] && [ -n "$ORG_MAC_NOTARIZATION_APPLE_ID" ]; then
+            codesign --verify --deep --strict --verbose=2 dist/ocpbp
+            codesign --verify --deep --strict --verbose=2 dist/OpenCore-Patcher.app
+            codesign --verify --deep --strict --verbose=2 dist/ocpbp-variant/OpenCore-Patcher.app
+            xcrun stapler validate dist/OpenCore-Patcher.app
+            xcrun stapler validate dist/ocpbp-variant/OpenCore-Patcher.app
+            xcrun stapler validate dist/OpenCore-Patcher.pkg
+            xcrun stapler validate dist/OpenCore-Patcher-OCPBP.pkg
+            xcrun stapler validate dist/OpenCore-Patcher-Uninstaller.pkg
+            xcrun stapler validate dist/AutoPkg-Assets.pkg
+            xcrun stapler validate dist/AutoPkg-Assets-OCPBP.pkg
+          fi
+
+      - name: Archive Release Artifacts
+        run: |
+          mkdir -p release_artifacts
+          ditto -c -k --sequesterRsrc --keepParent dist/OpenCore-Patcher.app release_artifacts/OpenCore-Patcher.app.zip
+          ditto -c -k --sequesterRsrc --keepParent dist/ocpbp-variant/OpenCore-Patcher.app release_artifacts/OpenCore-Patcher-OCPBP.app.zip
+          ditto -c -k --keepParent dist/ocpbp-standalone release_artifacts/ocpbp-macos-universal2.zip
+          cp dist/OpenCore-Patcher.pkg release_artifacts/
+          cp dist/OpenCore-Patcher-OCPBP.pkg release_artifacts/
+          cp dist/OpenCore-Patcher-Uninstaller.pkg release_artifacts/
+          cp dist/AutoPkg-Assets.pkg release_artifacts/
+          cp dist/AutoPkg-Assets-OCPBP.pkg release_artifacts/
+
+      - name: Upload Release Artifact Bundle
         uses: actions/upload-artifact@v4
         with:
-          name: AutoPkg-Assets.pkg
-          path: ./dist/AutoPkg-Assets.pkg
+          name: OpenCore-Legacy-Patcher-Artifacts
+          path: release_artifacts/
 
-      - name: Upload Installation Package to Artifacts
+      - name: Upload Standard OpenCore-Patcher.pkg (Nightly)
         uses: actions/upload-artifact@v4
         with:
           name: OpenCore-Patcher.pkg
-          path: ./dist/OpenCore-Patcher.pkg
+          path: dist/OpenCore-Patcher.pkg
 
-      - name: Upload Uninstaller Package to Artifacts
+      - name: Upload OCPBP OpenCore-Patcher-OCPBP.pkg (Nightly)
         uses: actions/upload-artifact@v4
         with:
-          name: OpenCore-Patcher-Uninstaller.pkg
-          path: ./dist/OpenCore-Patcher-Uninstaller.pkg
+          name: OpenCore-Patcher-OCPBP.pkg
+          path: dist/OpenCore-Patcher-OCPBP.pkg
 
-      - name: Upload AutoPkg Package to Release
-        if: github.event_name == 'release'
-        uses: svenstaro/upload-release-action@e74ff71f7d8a4c4745b560a485cc5fdb9b5b999d
+      - name: Upload Standard AutoPkg-Assets.pkg (Nightly)
+        uses: actions/upload-artifact@v4
         with:
-          repo_token: ${{ secrets.GITHUB_TOKEN }}
-          file: ./dist/AutoPkg-Assets.pkg
-          tag: ${{ github.ref }}
-          file_glob: true
+          name: AutoPkg-Assets.pkg
+          path: dist/AutoPkg-Assets.pkg
 
-      - name: Upload Installation Package to Release
-        if: github.event_name == 'release'
-        uses: svenstaro/upload-release-action@e74ff71f7d8a4c4745b560a485cc5fdb9b5b999d
+      - name: Upload OCPBP AutoPkg-Assets-OCPBP.pkg (Nightly)
+        uses: actions/upload-artifact@v4
         with:
-          repo_token: ${{ secrets.GITHUB_TOKEN }}
-          file: ./dist/OpenCore-Patcher.pkg
-          tag: ${{ github.ref }}
-          file_glob: true
+          name: AutoPkg-Assets-OCPBP.pkg
+          path: dist/AutoPkg-Assets-OCPBP.pkg
 
-      - name: Upload Uninstaller Package to Release
-        if: github.event_name == 'release'
-        uses: svenstaro/upload-release-action@e74ff71f7d8a4c4745b560a485cc5fdb9b5b999d
-        with:
-          repo_token: ${{ secrets.GITHUB_TOKEN }}
-          file: ./dist/OpenCore-Patcher-Uninstaller.pkg
-          tag: ${{ github.ref }}
-          file_glob: true
+      - name: Attach Assets to Published GitHub Release
+        if: github.event_name == 'release' && (github.event.action == 'published' || github.event.action == 'prereleased')
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          gh release upload "${{ github.ref_name }}" \
+            release_artifacts/OpenCore-Patcher.app.zip \
+            release_artifacts/OpenCore-Patcher.pkg \
+            release_artifacts/OpenCore-Patcher-Uninstaller.pkg \
+            release_artifacts/AutoPkg-Assets.pkg \
+            release_artifacts/OpenCore-Patcher-OCPBP.app.zip \
+            release_artifacts/OpenCore-Patcher-OCPBP.pkg \
+            release_artifacts/AutoPkg-Assets-OCPBP.pkg \
+            release_artifacts/ocpbp-macos-universal2.zip \
+            --clobber
+
+      - name: Clean Up Temporary Signing Keychain
+        if: always()
+        run: |
+          if [ -f "$RUNNER_TEMP/oclp-signing.keychain-db" ]; then
+            security delete-keychain "$RUNNER_TEMP/oclp-signing.keychain-db" || true
+          fi

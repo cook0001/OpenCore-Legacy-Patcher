@@ -41,6 +41,8 @@ class HelpPanel(wx.Panel):
             (gui_strings.HELP["discord"], self.constants.discord_link),
             (gui_strings.HELP["phone_support"], "https://www.youtube.com/watch?v=dQw4w9WgXcQ"),
         ]
+        if getattr(self.constants, "ocpbp_bundled_build", False):
+            buttons.insert(1, (gui_strings.HELP["ocpbp_guide"], self.constants.ocpbp_docs_link))
         for label, url in buttons:
             btn = wx.Button(self, label=label, size=(240, 34))
             btn.SetFont(gui_support.font_factory(13, wx.FONTWEIGHT_NORMAL))

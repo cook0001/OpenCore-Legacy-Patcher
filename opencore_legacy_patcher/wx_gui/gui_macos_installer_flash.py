@@ -12,7 +12,7 @@ import subprocess
 from pathlib import Path
 
 from .. import constants
-from ..datasets import os_data
+from ..datasets import model_array, os_data
 from ..volume import generate_copy_arguments
 from ..wx_gui import gui_support, gui_strings
 from ..support import (
@@ -42,9 +42,15 @@ class macOSInstallerFlashPanel(wx.Panel):
         self.result: bool = False
         self.flash_error = None
         self.active_step: wx.Panel = None
+        self.build_ocpbp_usb: bool = False
+        self.selected_ocpbp_layout: dict = None
+        self.ocpbp_checkbox: wx.CheckBox = None
 
         self.sizer = wx.BoxSizer(wx.VERTICAL)
         self.SetSizer(self.sizer)
+
+    def _is_ocpbp_ui_enabled(self) -> bool:
+        return bool(getattr(self.constants, "ocpbp_bundled_build", False))
 
     def _set_step(self, panel: wx.Panel) -> None:
         if self.active_step is not None:
@@ -176,11 +182,21 @@ class macOSInstallerFlashPanel(wx.Panel):
         scroll.SetScrollRate(0, 16)
         list_sizer = wx.BoxSizer(wx.VERTICAL)
 
+        self.ocpbp_checkbox = None
+        self.build_ocpbp_usb = False
+        self.selected_ocpbp_layout = None
+        layouts = {}
+
         if self.available_disks:
             logging.info("Available disks:")
             entries = len(self.available_disks)
             for disk_key, dinfo in self.available_disks.items():
                 logging.info(f" - {disk_key}: {dinfo['name']} - {utilities.human_fmt(dinfo['size'])}")
+                if self._is_ocpbp_ui_enabled():
+                    layouts[disk_key] = macos_installer_handler.compute_ocpbp_usb_layout(
+                        dinfo["size"],
+                        installer["Path"],
+                    )
                 btn = wx.Button(scroll, label=f"{disk_key}: {dinfo['name']} - {utilities.human_fmt(dinfo['size'])}", size=(460, 32))
                 btn.SetFont(gui_support.font_factory(13, wx.FONTWEIGHT_NORMAL))
                 btn.Bind(wx.EVT_BUTTON, lambda event, d=dinfo: self.on_select_disk(d, installer))
@@ -195,6 +211,30 @@ class macOSInstallerFlashPanel(wx.Panel):
         scroll.SetSizer(list_sizer)
         scroll.FitInside()
         outer.Add(scroll, 1, wx.EXPAND | wx.ALL, 16)
+
+        if self.available_disks and self._is_ocpbp_ui_enabled():
+            any_fits = any(layout["fits"] for layout in layouts.values())
+            sample_layout = next(iter(layouts.values()))
+
+            self.ocpbp_checkbox = wx.CheckBox(step, label=gui_strings.INSTALLER["ocpbp_checkbox"])
+            self.ocpbp_checkbox.SetFont(gui_support.font_factory(12, wx.FONTWEIGHT_BOLD))
+            self.ocpbp_checkbox.SetValue(any_fits)
+            if not any_fits:
+                self.ocpbp_checkbox.Disable()
+            outer.Add(self.ocpbp_checkbox, 0, wx.ALIGN_CENTER_HORIZONTAL | wx.BOTTOM, 4)
+
+            if any_fits:
+                note_text = gui_strings.INSTALLER["ocpbp_fit_note"].format(
+                    installer_size=sample_layout["installer_size_arg"]
+                )
+            else:
+                note_text = gui_strings.INSTALLER["ocpbp_small_note"].format(
+                    required_size=utilities.human_fmt(sample_layout["required_total_bytes"])
+                )
+            ocpbp_note = wx.StaticText(step, label=note_text, style=wx.ALIGN_CENTER_HORIZONTAL)
+            ocpbp_note.SetFont(gui_support.font_factory(11, wx.FONTWEIGHT_NORMAL))
+            ocpbp_note.SetForegroundColour(wx.Colour(128, 128, 128))
+            outer.Add(ocpbp_note, 0, wx.ALIGN_CENTER_HORIZONTAL | wx.LEFT | wx.RIGHT | wx.BOTTOM, 12)
 
         btn_row = wx.BoxSizer(wx.HORIZONTAL)
         rescan_btn = wx.Button(step, label=gui_strings.INSTALLER["rescan_usb"], size=(150, 30))
@@ -219,8 +259,55 @@ class macOSInstallerFlashPanel(wx.Panel):
             return fallback
 
     def on_select_disk(self, disk: dict, installer: dict) -> None:
+        ocpbp_requested = bool(
+            self._is_ocpbp_ui_enabled()
+            and self.ocpbp_checkbox is not None
+            and self.ocpbp_checkbox.GetValue()
+        )
+        layout = None
+        use_ocpbp = False
+        if ocpbp_requested:
+            layout = macos_installer_handler.compute_ocpbp_usb_layout(disk["size"], installer["Path"])
+            if layout["fits"]:
+                use_ocpbp = True
+            else:
+                fallback = wx.MessageBox(
+                    f"'{disk['name']}' is too small for the 3-partition OCPBP layout ({layout['reason']}).\n\n"
+                    "Continue with a standard 2-partition macOS installer USB instead?",
+                    "USB Drive Size Warning",
+                    wx.YES_NO | wx.NO_DEFAULT | wx.ICON_WARNING,
+                )
+                if fallback != wx.YES:
+                    return
+
+        if use_ocpbp:
+            target_model = self.constants.custom_model or self.constants.computer.real_model
+            host_is_hackintosh = bool(getattr(self.constants, "host_is_hackintosh", False))
+            if (
+                (not self.constants.custom_model and host_is_hackintosh)
+                or (target_model not in model_array.SupportedSMBIOS and not self.constants.allow_oc_everywhere)
+            ):
+                wx.MessageBox(
+                    f"Cannot build an OCPBP USB for unsupported Target Model '{target_model}'.\n\n"
+                    "Open Settings and select your target Mac model under Target Model before creating an OCPBP USB.",
+                    "Target Model Required",
+                    wx.OK | wx.ICON_WARNING,
+                )
+                return
+
+        self.build_ocpbp_usb = use_ocpbp
+        self.selected_ocpbp_layout = layout if use_ocpbp else None
+
+        if use_ocpbp:
+            confirm_msg = (
+                f"Are you sure you want to erase '{disk['name']}'?\nAll data will be lost, this cannot be undone.\n\n"
+                f"Layout: EFI + OCLP-Installer ({layout['installer_size_arg']}) + OCPBP offline Recovery volume."
+            )
+        else:
+            confirm_msg = f"Are you sure you want to erase '{disk['name']}'?\nAll data will be lost, this cannot be undone."
+
         answer = wx.MessageBox(
-            f"Are you sure you want to erase '{disk['name']}'?\nAll data will be lost, this cannot be undone.",
+            confirm_msg,
             "Confirmation",
             wx.YES_NO | wx.NO_DEFAULT | wx.ICON_QUESTION,
         )
@@ -408,15 +495,27 @@ class macOSInstallerFlashPanel(wx.Panel):
             wx.YES_NO | wx.ICON_QUESTION,
         )
         if answer == wx.YES:
+            if self.build_ocpbp_usb:
+                self.constants.ocpbp_usb_efi_enforce = True
             self.app.navigate("build")
         else:
             self.app.go_home()
 
     def _prepare_resources(self, installer_path: str, disk: str) -> bool:
         def _prep():
-            self.prepare_result = macos_installer_handler.InstallerCreation().generate_installer_creation_script(
-                self.constants.payload_path, installer_path, disk
-            )
+            if self.build_ocpbp_usb:
+                size_arg = (self.selected_ocpbp_layout or {}).get("installer_size_arg")
+                self.prepare_result = macos_installer_handler.InstallerCreation().generate_installer_creation_script(
+                    self.constants.payload_path,
+                    installer_path,
+                    disk,
+                    ocpbp_enabled=True,
+                    installer_partition_size=size_arg,
+                )
+            else:
+                self.prepare_result = macos_installer_handler.InstallerCreation().generate_installer_creation_script(
+                    self.constants.payload_path, installer_path, disk
+                )
 
         thread = threading.Thread(target=_prep)
         thread.start()
@@ -440,18 +539,50 @@ class macOSInstallerFlashPanel(wx.Panel):
         logging.info("Successfully created macOS installer")
         return True
 
+    def _resolve_ocpbp_mount_point(self, ocpbp_partition: str) -> str:
+        mount_path = utilities.grab_mount_point_from_disk(ocpbp_partition)
+        if mount_path and Path(mount_path).exists():
+            return mount_path
+
+        mount_res = subprocess.run(
+            ["/usr/sbin/diskutil", "mount", ocpbp_partition],
+            stdout=subprocess.PIPE,
+            stderr=subprocess.PIPE,
+        )
+        if mount_res.returncode != 0:
+            subprocess_wrapper.log(mount_res)
+            return ""
+
+        mount_path = utilities.grab_mount_point_from_disk(ocpbp_partition)
+        return mount_path if mount_path and Path(mount_path).exists() else ""
+
     def _auto_package_handler(self, download_dir: Path, root_disk: str, asset_state: dict) -> None:
         asset_state.update(stage="Installing AutoPkg-Assets.pkg...", detail="Checking download link", download=None, copy_label=None)
 
-        link = self.constants.installer_pkg_url
-        if network_handler.NetworkUtilities(link).validate_link() is False:
-            logging.info("Stock Install.pkg is missing on Github, falling back to Nightly")
-            link = self.constants.installer_pkg_url_nightly
-            if network_handler.NetworkUtilities(link).validate_link() is False:
-                reason = "Release and nightly asset URLs are unreachable"
-                logging.warning(f"Failed to retrieve AutoPkg-Assets.pkg: {reason}")
-                asset_state["failed"].append(("AutoPkg-Assets.pkg", reason))
-                return
+        if self.build_ocpbp_usb or self._is_ocpbp_ui_enabled():
+            candidate_links = [
+                self.constants.installer_pkg_url_ocpbp,
+                self.constants.installer_pkg_url,
+                self.constants.installer_pkg_url_ocpbp_nightly,
+                self.constants.installer_pkg_url_nightly,
+            ]
+        else:
+            candidate_links = [
+                self.constants.installer_pkg_url,
+                self.constants.installer_pkg_url_nightly,
+            ]
+
+        link = None
+        for candidate in candidate_links:
+            if network_handler.NetworkUtilities(candidate).validate_link():
+                link = candidate
+                break
+
+        if link is None:
+            reason = "Release and nightly asset URLs are unreachable"
+            logging.warning(f"Failed to retrieve AutoPkg-Assets.pkg: {reason}")
+            asset_state["failed"].append(("AutoPkg-Assets.pkg", reason))
+            return
 
         path = self.constants.installer_pkg_zip_path if link.endswith(".zip") else self.constants.installer_pkg_path
 
@@ -470,9 +601,14 @@ class macOSInstallerFlashPanel(wx.Panel):
 
         if str(path).endswith(".zip"):
             asset_state["detail"] = "Extracting AutoPkg-Assets.pkg..."
+            ocpbp_extracted_pkg = self.constants.payload_path / "AutoPkg-Assets-OCPBP.pkg"
             if Path(self.constants.installer_pkg_path).exists():
                 subprocess.run(["/bin/rm", self.constants.installer_pkg_path])
+            if ocpbp_extracted_pkg.exists():
+                subprocess.run(["/bin/rm", str(ocpbp_extracted_pkg)])
             unzip = subprocess.run(["/usr/bin/ditto", "-V", "-x", "-k", "--sequesterRsrc", "--rsrc", self.constants.installer_pkg_zip_path, self.constants.payload_path])
+            if unzip.returncode == 0 and ocpbp_extracted_pkg.exists() and not Path(self.constants.installer_pkg_path).exists():
+                ocpbp_extracted_pkg.rename(self.constants.installer_pkg_path)
             if unzip.returncode != 0 or not Path(self.constants.installer_pkg_path).exists():
                 reason = "Failed to extract AutoPkg-Assets archive"
                 logging.warning(reason)
@@ -486,25 +622,63 @@ class macOSInstallerFlashPanel(wx.Panel):
         asset_state["detail"] = ""
         asset_state["copy_base_mb"] = self._read_disk_mb(root_disk)
         asset_state["copy_label"] = "Copying AutoPkg-Assets.pkg"
-        copy_res = subprocess.run(generate_copy_arguments(self.constants.installer_pkg_path, f"{download_dir}/"))
+        copy_res = subprocess.run(generate_copy_arguments(self.constants.installer_pkg_path, f"{download_dir}/AutoPkg-Assets.pkg"))
         asset_state["copy_label"] = None
         if copy_res.returncode != 0:
             asset_state["failed"].append(("AutoPkg-Assets.pkg", "Failed to copy package onto USB installer"))
 
     def _install_installer_pkg(self, disk: str, root_disk: str, asset_state: dict) -> None:
         logging.info("Installing Root Patcher assets to drive")
-        disk = disk + "s2"
+        installer_part = disk + "s2"
+        ocpbp_part = disk + "s3"
 
         try:
-            path = utilities.grab_mount_point_from_disk(disk)
-            if not path or not Path(path + "/System/Library/CoreServices/SystemVersion.plist").exists():
+            path = utilities.grab_mount_point_from_disk(installer_part)
+            sysver_path = Path(path) / "System/Library/CoreServices/SystemVersion.plist" if path else None
+            if not path or not sysver_path.exists():
                 asset_state["failed"].append(("Autopatching Assets", "Could not locate mounted macOS installer volume"))
                 return
 
-            os_version = plistlib.load(Path(path + "/System/Library/CoreServices/SystemVersion.plist").open("rb"))
+            with sysver_path.open("rb") as sysver_file:
+                os_version = plistlib.load(sysver_file)
             kernel_version = os_data.os_conversion.os_to_kernel(os_version["ProductVersion"])
             if int(kernel_version) < os_data.os_data.big_sur:
                 logging.info("Installer unsupported, requires Big Sur or newer")
+                return
+
+            if self.build_ocpbp_usb:
+                ocpbp_mount = self._resolve_ocpbp_mount_point(ocpbp_part)
+                if not ocpbp_mount:
+                    reason = f"Failed to locate OCPBP partition mount point for {ocpbp_part}"
+                    logging.error(reason)
+                    asset_state["failed"].append(("OCPBP Recovery Volume", reason))
+                    return
+
+                ocpbp_dir = Path(ocpbp_mount)
+                self._auto_package_handler(ocpbp_dir, root_disk, asset_state)
+
+                asset_state.update(
+                    stage="Populating OCPBP Recovery volume...",
+                    detail="",
+                    download=None,
+                    copy_base_mb=self._read_disk_mb(root_disk),
+                    copy_label="Copying OCPBP runtime and offline payloads",
+                )
+                logging.info(f"Populating companion OCPBP Recovery volume at {ocpbp_mount}")
+                target_model = self.constants.custom_model or self.constants.computer.real_model
+                macos_installer_handler.InstallerCreation().populate_ocpbp_volume(
+                    self.constants,
+                    ocpbp_dir,
+                    installer_os_version=os_version["ProductVersion"],
+                    installer_build=os_version["ProductBuildVersion"],
+                    target_model=target_model,
+                )
+                asset_state["copy_label"] = None
+
+                if int(kernel_version) >= os_data.os_data.sequoia:
+                    self._chainload_metallib(os_version["ProductBuildVersion"], os_version["ProductVersion"], ocpbp_dir, root_disk, asset_state)
+                if int(kernel_version) >= os_data.os_data.ventura:
+                    self._kdk_chainload(os_version["ProductBuildVersion"], os_version["ProductVersion"], ocpbp_dir, root_disk, asset_state)
                 return
 
             packages_dir = Path(path) / "Library" / "Packages"
