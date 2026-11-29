@@ -8,9 +8,10 @@ Read-only diagnostic bundle collector for troubleshooting OpenCore Legacy Patche
 
 ### On a Running Mac
 
-1. Download `Collect-OCLP-Diagnostics.command` and double-click it in Finder, or run it in Terminal:
+1. Download `OCLP-Diagnostic-Collector-v1.0.0.zip` from the [diagnostics-v1.0.0 release](https://github.com/cook0001/OpenCore-Legacy-Patcher/releases/tag/diagnostics-v1.0.0), unzip it, and double-click `Collect-OCLP-Diagnostics.command` (if macOS blocks the first launch, right-click -> Open), or run in Terminal:
 
    ```sh
+   curl -fsSLO https://github.com/cook0001/OpenCore-Legacy-Patcher/releases/download/diagnostics-v1.0.0/Collect-OCLP-Diagnostics.command
    zsh ./Collect-OCLP-Diagnostics.command
    ```
 
