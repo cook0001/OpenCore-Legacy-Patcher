@@ -95,10 +95,12 @@ class CheckBinaryUpdates:
             # We already checked
             return self.latest_details
 
-        if not network_handler.NetworkUtilities(REPO_LATEST_RELEASE_URL).verify_network_connection():
+        release_api_url = getattr(self.constants, "repo_releases_api", REPO_LATEST_RELEASE_URL)
+
+        if not network_handler.NetworkUtilities(release_api_url).verify_network_connection():
             return None
 
-        response = network_handler.NetworkUtilities().get(REPO_LATEST_RELEASE_URL)
+        response = network_handler.NetworkUtilities().get(release_api_url)
         data_set = response.json()
 
         if "tag_name" not in data_set:
@@ -114,14 +116,24 @@ class CheckBinaryUpdates:
         if not self._check_if_build_newer(latest_remote_version, self.binary_version):
             return None
 
-        for asset in data_set["assets"]:
+        preferred_names = (
+            ("OpenCore-Patcher-OCPBP.pkg", "OpenCore-Patcher.pkg")
+            if getattr(self.constants, "ocpbp_bundled_build", False)
+            else ("OpenCore-Patcher.pkg",)
+        )
+        assets_by_name = {}
+        for asset in data_set.get("assets", []):
             logging.info(f"Found asset: {asset['name']}")
-            if asset["name"] == "OpenCore-Patcher.pkg":
+            assets_by_name[asset["name"]] = asset
+
+        for target_name in preferred_names:
+            asset = assets_by_name.get(target_name)
+            if asset is not None:
                 self.latest_details = {
                     "Name": asset["name"],
                     "Version": latest_remote_version,
                     "Link": asset["browser_download_url"],
-                    "Github Link": f"https://github.com/cook0001/OpenCore-Legacy-Patcher/releases/{latest_remote_version}",
+                    "Github Link": f"{self.constants.repo_link}/releases/tag/{latest_remote_version}",
                 }
                 return self.latest_details
 

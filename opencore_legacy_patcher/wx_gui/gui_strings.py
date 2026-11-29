@@ -54,6 +54,7 @@ HELP = {
     "title": "Help & Support Resources",
     "subtitle": "Guides and community resources for OpenCore Legacy Patcher:",
     "official_guide": "Official Guide",
+    "ocpbp_guide": "Offline Recovery Guide (OCPBP)",
     "phone_support": "Official Phone Support",
     "discord": "Community Discord Server",
 }
@@ -131,6 +132,9 @@ INSTALLER = {
     "select_usb": "Select target USB drive (ALL DATA WILL BE ERASED):",
     "no_usb": "No eligible USB or external disks found.",
     "rescan_usb": "Rescan Disks",
+    "ocpbp_checkbox": "Build OCPBP USB (3-partition offline Recovery patcher)",
+    "ocpbp_fit_note": "Creates EFI + OCLP-Installer ({installer_size}) + OCPBP offline payload volume.",
+    "ocpbp_small_note": "Requires ~{required_size}+ USB drive for 3-partition layout (smaller drives use standard installer).",
 }
 
 SETTINGS = {

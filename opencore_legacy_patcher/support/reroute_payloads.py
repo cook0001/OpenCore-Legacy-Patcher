@@ -11,6 +11,7 @@ import subprocess
 import logging
 
 from pathlib import Path
+from typing import Optional
 
 from . import subprocess_wrapper
 
@@ -25,24 +26,77 @@ class RoutePayloadDiskImage:
         self._setup_tmp_disk_image()
 
 
+    def _candidate_payload_roots(self) -> list[Path]:
+        roots: list[Path] = []
+        if getattr(self.constants, "offline_assets_dir", None):
+            roots.append(Path(self.constants.offline_assets_dir))
+        if getattr(self.constants, "launcher_binary", None):
+            try:
+                roots.append(Path(self.constants.launcher_binary).resolve().parent)
+            except OSError:
+                roots.append(Path(self.constants.launcher_binary).parent)
+        if getattr(self.constants, "original_path", None):
+            roots.append(Path(self.constants.original_path))
+
+        deduped: list[Path] = []
+        seen: set[str] = set()
+        for root in roots:
+            key = str(root)
+            if key not in seen:
+                seen.add(key)
+                deduped.append(root)
+        return deduped
+
+
+    def _resolve_external_payload_dir(self) -> Optional[Path]:
+        for root in self._candidate_payload_roots():
+            candidate = root / "payloads"
+            if candidate.is_dir():
+                return candidate
+        return None
+
+
+    def _resolve_payload_dmg(self) -> Optional[Path]:
+        for root in self._candidate_payload_roots():
+            candidate = root / "payloads.dmg"
+            if candidate.is_file():
+                return candidate
+        if self.constants.payload_path_dmg.is_file():
+            return self.constants.payload_path_dmg
+        return None
+
+
     def _setup_tmp_disk_image(self) -> None:
         """
-        Initialize temp directory and mount payloads.dmg
-        Create overlay for patcher to write to
-
-        Currently only applicable for GUI variant and not running from source
+        Initialize temp directory and resolve external payloads or mount payloads.dmg.
+        Create overlay for patcher to write to when running as a compiled binary.
         """
 
-        if self.constants.wxpython_variant is True and not self.constants.launcher_script:
+        if not self.constants.launcher_script:
+            bundled_payloads = self._resolve_external_payload_dir()
+            if bundled_payloads is not None:
+                self.constants.payload_path = bundled_payloads
+                self.temp_dir = tempfile.TemporaryDirectory()
+                self.constants._payload_temp_dir = self.temp_dir
+                self.constants.current_path = Path(self.temp_dir.name)
+                logging.info(f"Using payloads directory: {bundled_payloads} (build workspace: {self.constants.current_path})")
+                return
+
+            payload_dmg = self._resolve_payload_dmg()
+            if payload_dmg is None:
+                logging.info("payloads.dmg not found; skipping payload disk image mount")
+                return
+
             logging.info("Running in compiled binary, switching to tmp directory")
             self.temp_dir = tempfile.TemporaryDirectory()
+            self.constants._payload_temp_dir = self.temp_dir
             logging.info(f"New payloads location: {self.temp_dir.name}")
             logging.info("Creating payloads directory")
             Path(self.temp_dir.name / Path("payloads")).mkdir(parents=True, exist_ok=True)
             self._unmount_active_dmgs(unmount_all_active=False)
             output = subprocess.run(
                 [
-                    "/usr/bin/hdiutil", "attach", "-noverify", f"{self.constants.payload_path_dmg}",
+                    "/usr/bin/hdiutil", "attach", "-noverify", f"{payload_dmg}",
                     "-mountpoint", Path(self.temp_dir.name / Path("payloads")),
                     "-nobrowse",
                     "-shadow", Path(self.temp_dir.name / Path("payloads_overlay")),

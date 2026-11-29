@@ -6,13 +6,12 @@ import os
 import sys
 import time
 import logging
+import plistlib
 import threading
 
 from pathlib import Path
 
 from . import constants
-
-from .wx_gui import gui_entry
 
 from .detections import (
     device_probe,
@@ -29,19 +28,55 @@ from .support import (
 )
 
 
+def detect_ocpbp_bundled_build(launcher_binary: str, launcher_script: str = None) -> bool:
+    """
+    Determine whether the current runtime is the OCPBP-bundled app variant.
+
+    Frozen .app bundles enable OCPBP UX only when Info.plist sets OCPBPEnabled=True
+    and the companion Contents/MacOS/ocpbp executable is bundled.
+    Running from source defaults to standard OCLP unless OCLP_ENABLE_OCPBP is truthy.
+    """
+    if launcher_script:
+        return os.environ.get("OCLP_ENABLE_OCPBP", "").strip().lower() in ("1", "true", "yes")
+
+    if not launcher_binary:
+        return False
+
+    try:
+        binary_path = Path(launcher_binary).resolve()
+    except OSError:
+        binary_path = Path(launcher_binary)
+
+    ocpbp_binary = binary_path.parent / "ocpbp"
+    info_plist = binary_path.parent.parent / "Info.plist"
+    if not ocpbp_binary.is_file() or not info_plist.is_file():
+        return False
+
+    try:
+        with info_plist.open("rb") as handle:
+            plist_data = plistlib.load(handle)
+        return bool(plist_data.get("OCPBPEnabled", False))
+    except (OSError, plistlib.InvalidFileException, ValueError):
+        return False
+
+
 class OpenCoreLegacyPatcher:
     """
     Initial entry point for starting OpenCore Legacy Patcher
     """
 
-    def __init__(self) -> None:
+    def __init__(self, headless: bool = False) -> None:
+        self.headless: bool = headless
         self.constants: constants.Constants = constants.Constants()
+        self.constants.ocpbp_cli_mode = headless
 
         logging_handler.InitializeLoggingSupport(self.constants)
 
-        self._generate_base_data()
+        cli_args = utilities.check_cli_args()
+        self._generate_base_data(cli_args)
 
-        if utilities.check_cli_args() is None:
+        if cli_args is None and not self.headless:
+            from .wx_gui import gui_entry
             gui_entry.EntryPoint(self.constants).start()
 
 
@@ -59,15 +94,30 @@ class OpenCoreLegacyPatcher:
             logging.warning(f"Current working directory was invalid, switched to: {_test_dir}")
 
 
-    def _generate_base_data(self) -> None:
+    def _generate_base_data(self, cli_args=None) -> None:
         """
         Generate base data required for the patcher to run
         """
 
-        self.constants.wxpython_variant = True
+        is_ocpbp_invocation = bool(
+            self.headless
+            or (
+                cli_args is not None
+                and (
+                    cli_args.ocpbp
+                    or cli_args.target_vol
+                    or cli_args.unpatch_target_vol
+                    or cli_args.sync_esp
+                )
+            )
+        )
+        self.constants.wxpython_variant = not is_ocpbp_invocation
 
         # Ensure we live after parent process dies (ie. LaunchAgent)
-        os.setpgrp()
+        try:
+            os.setpgrp()
+        except OSError:
+            pass
 
         # Generate OS data
         os_data = os_probe.OSProbe()
@@ -99,6 +149,22 @@ class OpenCoreLegacyPatcher:
                 launcher_script = launcher_script.replace("/resources/main.py", "/OpenCore-Patcher-GUI.command")
         self.constants.launcher_binary = launcher_binary
         self.constants.launcher_script = launcher_script
+        self.constants.ocpbp_bundled_build = detect_ocpbp_bundled_build(launcher_binary, launcher_script)
+
+        # Pre-resolve offline assets directory before payload rerouting so external
+        # /Volumes/OCPBP/payloads is found without racing unpack_thread.
+        if is_ocpbp_invocation or (cli_args is not None and getattr(cli_args, "offline_assets_dir", None)):
+            from .ocpbp import esp_sync
+            explicit_offline = getattr(cli_args, "offline_assets_dir", None) if cli_args is not None else None
+            try:
+                discovered_offline = esp_sync.discover_offline_assets_dir(
+                    explicit_dir=explicit_offline,
+                    global_constants=self.constants,
+                )
+                if discovered_offline is not None:
+                    self.constants.offline_assets_dir = discovered_offline
+            except FileNotFoundError:
+                pass
 
         # Initialize working directory
         self.constants.unpack_thread = threading.Thread(target=reroute_payloads.RoutePayloadDiskImage, args=(self.constants,))
@@ -107,19 +173,22 @@ class OpenCoreLegacyPatcher:
         # Generate commit info
         self.constants.commit_info = commit_info.ParseCommitInfo(self.constants.launcher_binary).generate_commit_info()
         if self.constants.commit_info[0] not in ["Running from source", "Built from source"]:
-            branch = self.constants.commit_info[0]
-            if branch.startswith("refs/tags/"):
-                tag = branch.removeprefix("refs/tags/")
+            ref = self.constants.commit_info[0]
+            if ref.startswith("refs/tags/"):
+                tag = ref.removeprefix("refs/tags/")
                 self.constants.installer_pkg_url = f"{self.constants.repo_link}/releases/download/{tag}/AutoPkg-Assets.pkg"
-            else:
-                branch = branch.replace("refs/heads/", "")
-                self.constants.installer_pkg_url_nightly = self.constants.installer_pkg_url_nightly.replace("main", branch)
+                self.constants.installer_pkg_url_ocpbp = f"{self.constants.repo_link}/releases/download/{tag}/AutoPkg-Assets-OCPBP.pkg"
+            elif ref.startswith("refs/heads/"):
+                branch = ref.removeprefix("refs/heads/")
+                self.constants.installer_pkg_url_nightly = self.constants.installer_pkg_url_nightly.replace("/main/", f"/{branch}/")
+                self.constants.installer_pkg_url_ocpbp_nightly = self.constants.installer_pkg_url_ocpbp_nightly.replace("/main/", f"/{branch}/")
 
         # Generate defaults
         defaults.GenerateDefaults(self.computer.real_model, True, self.constants)
-        threading.Thread(target=analytics_handler.Analytics(self.constants).send_analytics).start()
+        if not is_ocpbp_invocation:
+            threading.Thread(target=analytics_handler.Analytics(self.constants).send_analytics).start()
 
-        if utilities.check_cli_args() is None:
+        if cli_args is None and not self.headless:
             self.constants.cli_mode = False
             return
 
@@ -127,7 +196,11 @@ class OpenCoreLegacyPatcher:
         self.constants.gui_mode = True  # Assumes no user interaction is required
 
         ignore_args = ["--auto_patch", "--gui_patch", "--gui_unpatch", "--update_installed"]
-        if not any(x in sys.argv for x in ignore_args):
+        if (
+            not any(x in sys.argv for x in ignore_args)
+            and not is_ocpbp_invocation
+            and self.constants.launcher_script
+        ):
             self.constants.current_path = Path.cwd()
         ignore_args = ignore_args.pop(0)
 
@@ -135,10 +208,11 @@ class OpenCoreLegacyPatcher:
             while self.constants.unpack_thread.is_alive():
                 time.sleep(self.constants.thread_sleep_interval)
 
-        arguments.arguments(self.constants)
+        arguments.arguments(self.constants, parsed_args=cli_args)
 
-def main():
+
+def main(headless: bool = False):
     """
     Main entry point
     """
-    OpenCoreLegacyPatcher()
+    OpenCoreLegacyPatcher(headless=headless)

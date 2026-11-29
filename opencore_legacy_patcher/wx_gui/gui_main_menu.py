@@ -385,7 +385,7 @@ class MainFrame(wx.Frame):
         )
 
     def _build_changelog_panel(self, oclp_url: str, oclp_version: str, oclp_github_url: str) -> WebContentPanel:
-        url = "https://api.github.com/repos/cook0001/OpenCore-Legacy-Patcher/releases/latest"
+        url = self.constants.repo_releases_api
         try:
             response = requests.get(url, timeout=10).json()
             changelog = response["body"].split("## Asset Information")[0]

@@ -77,9 +77,22 @@ class BuildPanel(wx.Panel):
             self.app.navigate("install_oc")
 
     def _build(self) -> None:
+        import copy
+
         with gui_support.capture_logs(self.log_panel.text_box):
             try:
-                build.BuildOpenCore(self.constants.custom_model or self.constants.computer.real_model, self.constants)
+                build_constants = self.constants
+                enforce_usb_efi = bool(getattr(self.constants, "ocpbp_usb_efi_enforce", False))
+                if enforce_usb_efi:
+                    from ..ocpbp import esp_sync
+                    build_constants = copy.copy(self.constants)
+                    esp_sync.enforce_constants_root_patch_flags(build_constants)
+
+                build.BuildOpenCore(build_constants.custom_model or build_constants.computer.real_model, build_constants)
+
+                if enforce_usb_efi:
+                    from ..ocpbp import esp_sync
+                    esp_sync.enforce_efi_config_flags(build_constants.plist_path)
                 self.build_successful = True
             except Exception:
                 logging.error("An internal error occurred while building:\n")
@@ -87,3 +100,5 @@ class BuildPanel(wx.Panel):
                 if "TypeError: unsupported type: <class 'NoneType'>" in traceback.format_exc():
                     logging.error("If you continue to see this error, reset settings or delete:")
                     logging.error("Path: /Users/Shared/.com.dortania.opencore-legacy-patcher.plist")
+            finally:
+                self.constants.ocpbp_usb_efi_enforce = False

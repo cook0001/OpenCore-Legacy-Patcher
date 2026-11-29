@@ -1,25 +1,46 @@
-name: CI - Validation (External)
+name: CI - Validation
 
 on:
   push:
-    paths-ignore: 
+    paths-ignore:
       - 'docs/**'
+  pull_request:
   workflow_dispatch:
   release:
-    types: [published]
+    types: [published, prereleased]
 
 jobs:
+  unit-tests:
+    name: Unit Tests (Linux)
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - name: Set up Python
+        uses: actions/setup-python@v5
+        with:
+          python-version: '3.11'
+      - name: Install pure-Python dependencies
+        run: python3 -m pip install packaging py_sip_xnu requests
+      - name: Run unit test suite
+        run: python3 -m unittest discover -s tests -v
+      - name: Compile-check source and tests
+        run: python3 -m compileall -q opencore_legacy_patcher tests
+
   build:
-    name: Validate
+    name: Validate (macOS)
     runs-on: macos-latest
-    if: github.repository_owner != 'dortania'
     steps:
       - uses: actions/checkout@v4
       - name: Install Python
         uses: actions/setup-python@v5
         with:
           python-version: '3.11'
+          cache: 'pip'
       - name: Install Dependencies
         run: python3 -m pip install -r requirements.txt
-      - name: Validate
+      - name: Run unit test suite
+        run: python3 -m unittest discover -s tests -v
+      - name: Validate GUI Entry
         run: python3 OpenCore-Patcher-GUI.command --validate
+      - name: Validate Headless ocpbp CLI Entry
+        run: python3 ocpbp_cli.py --validate

@@ -43,7 +43,10 @@ class AboutFrame(wx.Frame):
         title.SetFont(gui_support.font_factory(18, wx.FONTWEIGHT_BOLD))
         sizer.Add(title, 0, wx.ALIGN_CENTER_HORIZONTAL)
 
-        version = wx.StaticText(panel, label=f"Version {self.constants.patcher_version}")
+        version_text = f"Version {self.constants.patcher_version}"
+        if getattr(self.constants, "ocpbp_bundled_build", False):
+            version_text += f" (OCPBP {self.constants.ocpbp_version})"
+        version = wx.StaticText(panel, label=version_text)
         version.SetFont(gui_support.font_factory(12, wx.FONTWEIGHT_NORMAL))
         version.SetForegroundColour(wx.Colour(128, 128, 128))
         sizer.Add(version, 0, wx.ALIGN_CENTER_HORIZONTAL | wx.TOP | wx.BOTTOM, 6)
