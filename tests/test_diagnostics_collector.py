@@ -480,17 +480,19 @@ class TestCollectorScriptMacOS(unittest.TestCase):
                 findings = self.triage.audit_redaction(bundle)
                 self.assertEqual(findings, [], msg=f"Redaction audit findings: {findings}")
 
-    def test_archive_splitting_when_exceeding_max_zip_mb(self) -> None:
+    def test_single_zip_default_and_optional_split_flag(self) -> None:
         with tempfile.TemporaryDirectory() as td:
             td_path = Path(td)
-            out_dir = td_path / "out"
-            out_dir.mkdir()
+            out_single = td_path / "out_single"
+            out_split = td_path / "out_split"
+            out_single.mkdir()
+            out_split.mkdir()
 
-            # Attach an incompressible 2 MB random blob + set --max-zip-mb 1 to trigger split logic
+            # Attach an incompressible 2 MB random blob: default keeps ONE zip, --split-mb 1 splits cleanly
             big_img = td_path / "big_capture.png"
             big_img.write_bytes(os.urandom(2 * 1024 * 1024))
 
-            res = subprocess.run(
+            res_single = subprocess.run(
                 [
                     "/bin/zsh",
                     str(COLLECTOR_SCRIPT),
@@ -499,19 +501,41 @@ class TestCollectorScriptMacOS(unittest.TestCase):
                     "--no-screenshots",
                     "--no-unified-log",
                     "--no-reveal",
-                    "--max-zip-mb",
-                    "1",
                     "--attach",
                     str(big_img),
                     "--out",
-                    str(out_dir),
+                    str(out_single),
                 ],
                 capture_output=True,
                 text=True,
                 timeout=120,
             )
-            self.assertEqual(res.returncode, 0, msg=f"STDOUT:\n{res.stdout}\nSTDERR:\n{res.stderr}")
-            zips = sorted(out_dir.glob("oclp-diag-*.zip"))
+            self.assertEqual(res_single.returncode, 0, msg=f"STDOUT:\n{res_single.stdout}\nSTDERR:\n{res_single.stderr}")
+            single_zips = sorted(out_single.glob("oclp-diag-*.zip"))
+            self.assertEqual(len(single_zips), 1, msg=f"Expected single zip by default, got {single_zips}")
+
+            res_split = subprocess.run(
+                [
+                    "/bin/zsh",
+                    str(COLLECTOR_SCRIPT),
+                    "--non-interactive",
+                    "--no-sudo",
+                    "--no-screenshots",
+                    "--no-unified-log",
+                    "--no-reveal",
+                    "--split-mb",
+                    "1",
+                    "--attach",
+                    str(big_img),
+                    "--out",
+                    str(out_split),
+                ],
+                capture_output=True,
+                text=True,
+                timeout=120,
+            )
+            self.assertEqual(res_split.returncode, 0, msg=f"STDOUT:\n{res_split.stdout}\nSTDERR:\n{res_split.stderr}")
+            zips = sorted(out_split.glob("oclp-diag-*.zip"))
             names = [z.name for z in zips]
             self.assertTrue(any("part1-core.zip" in n for n in names), msg=f"Expected split parts, got {names}")
             self.assertTrue(any("part3-screenshots.zip" in n for n in names), msg=f"Expected screenshots part, got {names}")

@@ -6,7 +6,7 @@
 emulate -L zsh
 setopt NULL_GLOB
 
-SCRIPT_VERSION="1.0.0"
+SCRIPT_VERSION="1.0.1"
 SCRIPT_PATH="${0:A}"
 SCRIPT_DIR="${SCRIPT_PATH:h}"
 
@@ -18,13 +18,13 @@ ISSUE_STAGE=""
 ISSUE_NOTE=""
 SCREENSHOT_MODE="ask"
 SUDO_MODE="ask"
-LOG_WINDOW="boot"
+LOG_WINDOW="1h"
 INCLUDE_UNIFIED_LOG=1
 INCLUDE_SYSDIAGNOSE=0
 NON_INTERACTIVE=0
 REVEAL_OUTPUT=1
 FORCE_TERMINAL=0
-MAX_ZIP_MB=24
+SPLIT_MB=0
 
 IS_RECOVERY=0
 HAS_GUI=0
@@ -75,10 +75,10 @@ Options:
   --no-screenshots          Shorthand for --screenshot-mode none
   --sudo                    Request admin privileges without asking first
   --no-sudo                 Skip admin elevation (read-only unprivileged capture)
-  --log-window WINDOW       Unified log window: boot (default) or duration (e.g. 2h, 24h)
-  --no-unified-log          Skip full unfiltered unified log capture
+  --log-window WINDOW       Full unfiltered unified log window: 1h (default), 30m, 6h, or boot
+  --no-unified-log          Skip unified log capture
   --sysdiagnose             Also capture Apple sysdiagnose (slow, large, unredacted)
-  --max-zip-mb N            Split threshold in MB for GitHub uploads (default: 24)
+  --split-mb N              Optional: split output zip into N MB parts (default: single zip)
   --non-interactive, --yes  Disable interactive prompts and use flags/defaults
   --no-reveal               Do not reveal output archive in Finder
   --terminal                Use Terminal prompts instead of native macOS dialogs
@@ -1509,52 +1509,83 @@ collect_unified_logs() {
         return 0
     fi
 
-    log_msg "Collecting macOS Unified Logs (window: $LOG_WINDOW) - this may take 20-90 seconds..."
     /bin/mkdir -p "$STAGE_DIR/logs/unified_filtered" "$STAGE_DIR/logs/unified_full"
 
-    local -a win_args=()
-    if [[ "$LOG_WINDOW" == "boot" ]]; then
-        local boot_sec now_sec age_sec
-        boot_sec="$(/usr/sbin/sysctl -n kern.boottime 2>/dev/null | /usr/bin/awk -F'sec = |,' '{print $2}')"
-        now_sec="$(/bin/date +%s)"
-        if [[ "$boot_sec" == <-> && "$now_sec" == <-> ]]; then
-            age_sec=$(( now_sec - boot_sec ))
-            if [[ $age_sec -gt 86400 ]]; then
-                log_msg "System uptime exceeds 24h; capping full unified log window to 24h."
-                win_args=(--last 24h)
-            else
-                win_args=(--last boot)
-            fi
-        else
-            win_args=(--last 24h)
+    # Cap boot-level kernel window at 24h on long-uptime Macs
+    local -a boot_win_args=(--last boot)
+    local boot_sec now_sec age_sec
+    boot_sec="$(/usr/sbin/sysctl -n kern.boottime 2>/dev/null | /usr/bin/awk -F'sec = |,' '{print $2}')"
+    now_sec="$(/bin/date +%s)"
+    if [[ "$boot_sec" == <-> && "$now_sec" == <-> ]]; then
+        age_sec=$(( now_sec - boot_sec ))
+        if [[ $age_sec -gt 86400 ]]; then
+            boot_win_args=(--last 24h)
         fi
-    else
-        win_args=(--last "$LOG_WINDOW")
     fi
 
-    /usr/bin/log show "${win_args[@]}" --style compact --color none --info \
-        --predicate '(process == "kernel" OR process == "kextd" OR process == "kmutil" OR process == "amfid" OR subsystem CONTAINS "com.apple.kext" OR eventMessage CONTAINS[c] "AMFI" OR eventMessage CONTAINS[c] "sandbox" OR eventMessage CONTAINS[c] "Lilu" OR eventMessage CONTAINS[c] "WhateverGreen" OR eventMessage CONTAINS[c] "OpenCore")' \
-        2>&1 | sanitize_text > "$STAGE_DIR/logs/unified_filtered/kernel_and_kexts.log" || true
+    local -a full_win_args=()
+    if [[ "$LOG_WINDOW" == "boot" ]]; then
+        full_win_args=("${boot_win_args[@]}")
+    else
+        full_win_args=(--last "$LOG_WINDOW")
+    fi
 
-    /usr/bin/log show "${win_args[@]}" --style compact --color none --info \
-        --predicate '(process == "WindowServer" OR subsystem CONTAINS "SkyLight" OR subsystem CONTAINS "Metal" OR subsystem CONTAINS "CoreDisplay" OR eventMessage CONTAINS[c] "GPU" OR eventMessage CONTAINS[c] "Metal" OR eventMessage CONTAINS[c] "Radeon" OR eventMessage CONTAINS[c] "AMDRadeon" OR eventMessage CONTAINS[c] "NVDA" OR eventMessage CONTAINS[c] "IntelFramebuffer" OR eventMessage CONTAINS[c] "AGDC" OR eventMessage CONTAINS[c] "WindowServer")' \
-        2>&1 | sanitize_text > "$STAGE_DIR/logs/unified_filtered/graphics_and_metal.log" || true
+    # Pass 1: Full-boot kernel log (indexed by process == "kernel", captures early boot + drivers)
+    log_msg "Collecting macOS Unified Logs [1/3]: full-boot kernel log (${boot_win_args[*]})..."
+    local kernel_boot_log="$STAGE_DIR/logs/unified_filtered/kernel_full_boot.log"
+    /usr/bin/log show "${boot_win_args[@]}" --style compact --color none \
+        --predicate 'process == "kernel"' \
+        2>&1 | sanitize_text > "$kernel_boot_log" || true
 
-    /usr/bin/log show "${win_args[@]}" --style compact --color none --info \
-        --predicate '(subsystem CONTAINS "WiFi" OR subsystem CONTAINS "airport" OR subsystem CONTAINS "bluetooth" OR subsystem CONTAINS "coreaudio" OR subsystem CONTAINS "USB" OR subsystem CONTAINS "nvme" OR subsystem CONTAINS "thunderbolt" OR eventMessage CONTAINS[c] "IO80211" OR eventMessage CONTAINS[c] "AppleSEP" OR eventMessage CONTAINS[c] "Bridge" OR eventMessage CONTAINS[c] "AirPort" OR eventMessage CONTAINS[c] "HDA")' \
-        2>&1 | sanitize_text > "$STAGE_DIR/logs/unified_filtered/hardware_io.log" || true
+    # Pass 2: Full unfiltered unified log for the selected window (default 1h)
+    log_msg "Collecting macOS Unified Logs [2/3]: full unfiltered log (${full_win_args[*]})..."
+    local full_log="$STAGE_DIR/logs/unified_full/unified_boot_full.log"
+    /usr/bin/log show "${full_win_args[@]}" --style compact --color none \
+        2>&1 | sanitize_text > "$full_log" || true
 
-    /usr/bin/log show "${win_args[@]}" --style compact --color none --info \
-        --predicate '(process CONTAINS[c] "OpenCore" OR process == "Installer" OR process == "softwareupdated" OR process == "osinstallersetupd" OR process == "installd" OR eventMessage CONTAINS[c] "Dortania" OR eventMessage CONTAINS[c] "OpenCore-Patcher" OR eventMessage CONTAINS[c] "KDK" OR eventMessage CONTAINS[c] "Metallib")' \
-        2>&1 | sanitize_text > "$STAGE_DIR/logs/unified_filtered/oclp_and_installer.log" || true
+    # Pass 3: Single local awk pass splitting subsystem slices out of captured logs (zero extra datastore scans)
+    log_msg "Collecting macOS Unified Logs [3/3]: generating subsystem slices..."
+    local f_kern="$STAGE_DIR/logs/unified_filtered/kernel_and_kexts.log"
+    local f_gfx="$STAGE_DIR/logs/unified_filtered/graphics_and_metal.log"
+    local f_io="$STAGE_DIR/logs/unified_filtered/hardware_io.log"
+    local f_oclp="$STAGE_DIR/logs/unified_filtered/oclp_and_installer.log"
+    : > "$f_kern"
+    : > "$f_gfx"
+    : > "$f_io"
+    : > "$f_oclp"
 
-    log_msg "Exporting full unfiltered unified log (redacted)..."
-    /usr/bin/log show "${win_args[@]}" --style compact --color none \
-        2>&1 | sanitize_text > "$STAGE_DIR/logs/unified_full/unified_boot_full.log" || true
+    LC_ALL=C /usr/bin/awk \
+        -v fk="$f_kern" -v fg="$f_gfx" -v fi="$f_io" -v fo="$f_oclp" '
+    {
+        low = tolower($0)
+        if (index(low, "kernel[") > 0 || index(low, "kextd[") > 0 || index(low, "kmutil[") > 0 ||
+            index(low, "amfid[") > 0 || index(low, "com.apple.kext") > 0 || index(low, "amfi") > 0 ||
+            index(low, "sandbox") > 0 || index(low, "lilu") > 0 || index(low, "whatevergreen") > 0 ||
+            index(low, "opencore") > 0) {
+            print $0 >> fk
+        }
+        if (index(low, "windowserver[") > 0 || index(low, "skylight") > 0 || index(low, "metal") > 0 ||
+            index(low, "coredisplay") > 0 || index(low, "gpu") > 0 || index(low, "radeon") > 0 ||
+            index(low, "nvda") > 0 || index(low, "intelframebuffer") > 0 || index(low, "agdc") > 0) {
+            print $0 >> fg
+        }
+        if (index(low, "wifi") > 0 || index(low, "airport") > 0 || index(low, "bluetooth") > 0 ||
+            index(low, "coreaudio") > 0 || index(low, "io80211") > 0 || index(low, "applesep") > 0 ||
+            index(low, "bridge") > 0 || index(low, "nvme") > 0 || index(low, "thunderbolt") > 0 ||
+            index(low, "usb") > 0 || index(low, "hda") > 0) {
+            print $0 >> fi
+        }
+        if (index(low, "opencore") > 0 || index(low, "dortania") > 0 || index(low, "installer[") > 0 ||
+            index(low, "softwareupdated[") > 0 || index(low, "osinstallersetupd[") > 0 ||
+            index(low, "installd[") > 0 || index(low, "kdk") > 0 || index(low, "metallib") > 0) {
+            print $0 >> fo
+        }
+    }' "$kernel_boot_log" "$full_log" 2>/dev/null || true
 
-    local full_bytes
-    full_bytes="$(/usr/bin/stat -f%z "$STAGE_DIR/logs/unified_full/unified_boot_full.log" 2>/dev/null || echo 0)"
-    record_section "unified_logs" "ok" "window=${win_args[*]} full_bytes=$full_bytes"
+    local full_bytes kern_bytes
+    full_bytes="$(/usr/bin/stat -f%z "$full_log" 2>/dev/null || echo 0)"
+    kern_bytes="$(/usr/bin/stat -f%z "$kernel_boot_log" 2>/dev/null || echo 0)"
+    record_section "unified_logs" "ok" "kernel=${boot_win_args[*]} (${kern_bytes}B) full=${full_win_args[*]} (${full_bytes}B)"
 }
 
 collect_offline_target() {
@@ -1840,12 +1871,17 @@ generate_summary_and_manifest() {
 
 package_archives() {
     log_msg "Packaging diagnostic archive..."
-    local max_bytes=$(( MAX_ZIP_MB * 1024 * 1024 ))
     local single_zip="$OUT_DIR/${BUNDLE_NAME}.zip"
 
     /bin/rm -f "$single_zip"
     (cd "$WORK_DIR" && /usr/bin/zip -rq "$single_zip" "$BUNDLE_NAME")
 
+    if [[ $SPLIT_MB -le 0 ]]; then
+        OUTPUT_ARCHIVES+=("$single_zip")
+        return 0
+    fi
+
+    local max_bytes=$(( SPLIT_MB * 1024 * 1024 ))
     local zip_size
     zip_size="$(/usr/bin/stat -f%z "$single_zip" 2>/dev/null || echo 0)"
 
@@ -1854,7 +1890,7 @@ package_archives() {
         return 0
     fi
 
-    log_msg "Archive size ($(( zip_size / 1048576 )) MB) exceeds ${MAX_ZIP_MB} MB GitHub upload threshold; creating split .zip archives..."
+    log_msg "Archive size ($(( zip_size / 1048576 )) MB) exceeds ${SPLIT_MB} MB split threshold; creating split .zip archives..."
     SPLIT_MODE=1
     /bin/rm -f "$single_zip"
 
@@ -1890,9 +1926,11 @@ package_archives() {
             /bin/rm -f "$log_zip"
             local chunk_dir="$WORK_DIR/log_chunks"
             /bin/mkdir -p "$chunk_dir"
-            local raw_size chunk_mb
+            local raw_size target_mb chunk_mb
             raw_size="$(/usr/bin/stat -f%z "$full_log" 2>/dev/null || echo 1)"
-            chunk_mb=$(( (raw_size * (MAX_ZIP_MB * 75 / 100)) / (log_zip_size + 1) / 1048576 ))
+            target_mb=$(( SPLIT_MB * 80 / 100 ))
+            [[ $target_mb -lt 1 ]] && target_mb=1
+            chunk_mb=$(( (raw_size * target_mb) / (log_zip_size + 1) ))
             [[ $chunk_mb -lt 1 ]] && chunk_mb=1
             /usr/bin/split -b "${chunk_mb}m" "$full_log" "$chunk_dir/unified_boot_part_"
 
@@ -1972,10 +2010,10 @@ main() {
                 INCLUDE_SYSDIAGNOSE=1
                 shift
                 ;;
-            --max-zip-mb)
-                MAX_ZIP_MB="${2:-24}"
-                if [[ "$MAX_ZIP_MB" != <-> || $MAX_ZIP_MB -lt 1 ]]; then
-                    print -r -- "Invalid --max-zip-mb value: $MAX_ZIP_MB (must be a positive integer)" >&2
+            --split-mb|--max-zip-mb)
+                SPLIT_MB="${2:-24}"
+                if [[ "$SPLIT_MB" != <-> || $SPLIT_MB -lt 1 ]]; then
+                    print -r -- "Invalid $1 value: $SPLIT_MB (must be a positive integer)" >&2
                     exit 1
                 fi
                 shift 2
@@ -2076,8 +2114,16 @@ main() {
     print -r -- "  - Screenshots: $SCREENSHOT_COUNT captured, $ATTACHED_COUNT attached"
     if [[ $SPLIT_MODE -eq 1 ]]; then
         print -r -- ""
-        print -r -- "Bundle exceeded ${MAX_ZIP_MB} MB, so it was split into GitHub-uploadable .zip files."
+        print -r -- "Bundle exceeded ${SPLIT_MB} MB (--split-mb), so it was split into multiple .zip files."
         print -r -- "Attach ALL generated .zip files to your GitHub issue."
+    else
+        local final_sz
+        final_sz="$(/usr/bin/stat -f%z "${OUTPUT_ARCHIVES[1]}" 2>/dev/null || echo 0)"
+        if [[ $final_sz -gt 26214400 ]]; then
+            print -r -- ""
+            print -r -- "Note: Archive exceeds GitHub's 25 MB direct attachment limit."
+            print -r -- "Upload via a file-sharing link, or re-run with --split-mb 24 if you need split zips."
+        fi
     fi
     print -r -- ""
     print -r -- "Privacy: Serial numbers, MLB/ROM/UUIDs, MAC addresses, Wi-Fi SSIDs, emails,"
