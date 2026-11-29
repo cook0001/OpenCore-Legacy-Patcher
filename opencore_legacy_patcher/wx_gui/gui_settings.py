@@ -890,7 +890,7 @@ class SettingsPanel(wx.Panel):
         branches = ["main"]
         if self.constants.commit_info[0] not in ["Running from source", "Built from source"]:
             branches = [self.constants.commit_info[0].split("/")[-1]]
-        result = network_handler.NetworkUtilities().get("https://api.github.com/repos/dortania/OpenCore-Legacy-Patcher/branches")
+        result = network_handler.NetworkUtilities().get("https://api.github.com/repos/cook0001/OpenCore-Legacy-Patcher/branches")
         branch = branches[0]
         if result.status_code == 200:
             for item in result.json():
@@ -903,7 +903,7 @@ class SettingsPanel(wx.Panel):
 
         self.app.navigate(
             "update",
-            url=f"https://nightly.link/dortania/OpenCore-Legacy-Patcher/workflows/build-app-wxpython/{branch}/OpenCore-Patcher.pkg.zip",
+            url=f"https://nightly.link/cook0001/OpenCore-Legacy-Patcher/workflows/build-app-wxpython/{branch}/OpenCore-Patcher.pkg.zip",
             version_label="(Nightly)",
         )
 
