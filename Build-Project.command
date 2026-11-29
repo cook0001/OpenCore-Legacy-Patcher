@@ -33,6 +33,7 @@ def main() -> None:
     parser.add_argument("--notarization-apple-id", type=str, help="Notarization Apple ID", default=None)
     parser.add_argument("--notarization-password", type=str, help="Notarization Password", default=None)
     parser.add_argument("--notarization-team-id", type=str, help="Notarization Team ID", default=None)
+    parser.add_argument("--notarization-keychain-profile", type=str, help="Notarization Keychain Profile (xcrun notarytool)", default=None)
 
     # GitHub Actions CI/CD Parameters
     parser.add_argument("--git-branch", type=str, help="Git Branch", default=None)
@@ -97,6 +98,7 @@ def main() -> None:
             notarization_apple_id=args.notarization_apple_id,
             notarization_password=args.notarization_password,
             notarization_team_id=args.notarization_team_id,
+            notarization_keychain_profile=args.notarization_keychain_profile,
             entitlements=Path("./ci_tooling/entitlements/entitlements.plist"),
         ).sign_and_notarize()
 
@@ -110,6 +112,7 @@ def main() -> None:
             notarization_apple_id=args.notarization_apple_id,
             notarization_password=args.notarization_password,
             notarization_team_id=args.notarization_team_id,
+            notarization_keychain_profile=args.notarization_keychain_profile,
         ).sign_and_notarize()
 
         if build_standard:
@@ -130,6 +133,7 @@ def main() -> None:
                 notarization_apple_id=args.notarization_apple_id,
                 notarization_password=args.notarization_password,
                 notarization_team_id=args.notarization_team_id,
+                notarization_keychain_profile=args.notarization_keychain_profile,
                 entitlements=Path("./ci_tooling/entitlements/entitlements.plist"),
             ).sign_and_notarize()
 
@@ -151,6 +155,7 @@ def main() -> None:
                 notarization_apple_id=args.notarization_apple_id,
                 notarization_password=args.notarization_password,
                 notarization_team_id=args.notarization_team_id,
+                notarization_keychain_profile=args.notarization_keychain_profile,
                 entitlements=Path("./ci_tooling/entitlements/entitlements.plist"),
             ).sign_and_notarize()
 
@@ -189,6 +194,7 @@ def main() -> None:
                 notarization_apple_id=args.notarization_apple_id,
                 notarization_password=args.notarization_password,
                 notarization_team_id=args.notarization_team_id,
+                notarization_keychain_profile=args.notarization_keychain_profile,
             ).sign_and_notarize()
 
 
