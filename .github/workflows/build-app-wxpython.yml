@@ -17,6 +17,7 @@ on:
 jobs:
   build-app-wxpython:
     name: Build Standard & OCPBP Universal2
+    if: github.event_name != 'release' || (!startsWith(github.ref_name, 'diagnostics-') && !startsWith(github.ref_name, '2018-volunteer-kit'))
     runs-on: macos-latest
     permissions:
       contents: write
