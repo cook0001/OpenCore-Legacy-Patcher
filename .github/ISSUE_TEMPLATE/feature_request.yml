@@ -1,0 +1,20 @@
+name: Feature request
+description: Propose hardware support, patch improvements, or UX changes for this OCLP fork
+title: "[Feature]: "
+labels: ["enhancement"]
+body:
+  - type: textarea
+    id: problem
+    attributes:
+      label: Target Mac model, macOS version, or use case
+      description: Describe the hardware configuration or patching gap this addresses.
+    validations:
+      required: true
+
+  - type: textarea
+    id: proposal
+    attributes:
+      label: Proposed behavior or technical details
+      description: Outline the expected behavior, kext/patch approach, or UI change.
+    validations:
+      required: true
