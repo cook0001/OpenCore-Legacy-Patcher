@@ -480,7 +480,7 @@ class TestCollectorScriptMacOS(unittest.TestCase):
                 findings = self.triage.audit_redaction(bundle)
                 self.assertEqual(findings, [], msg=f"Redaction audit findings: {findings}")
 
-    def test_single_zip_default_and_optional_split_flag(self) -> None:
+    def test_split_default_and_no_split_flag(self) -> None:
         with tempfile.TemporaryDirectory() as td:
             td_path = Path(td)
             out_single = td_path / "out_single"
@@ -488,7 +488,7 @@ class TestCollectorScriptMacOS(unittest.TestCase):
             out_single.mkdir()
             out_split.mkdir()
 
-            # Attach an incompressible 2 MB random blob: default keeps ONE zip, --split-mb 1 splits cleanly
+            # Attach an incompressible 2 MB random blob: --no-split keeps ONE zip, --split-mb 1 splits cleanly
             big_img = td_path / "big_capture.png"
             big_img.write_bytes(os.urandom(2 * 1024 * 1024))
 
@@ -501,6 +501,7 @@ class TestCollectorScriptMacOS(unittest.TestCase):
                     "--no-screenshots",
                     "--no-unified-log",
                     "--no-reveal",
+                    "--no-split",
                     "--attach",
                     str(big_img),
                     "--out",
@@ -512,7 +513,7 @@ class TestCollectorScriptMacOS(unittest.TestCase):
             )
             self.assertEqual(res_single.returncode, 0, msg=f"STDOUT:\n{res_single.stdout}\nSTDERR:\n{res_single.stderr}")
             single_zips = sorted(out_single.glob("oclp-diag-*.zip"))
-            self.assertEqual(len(single_zips), 1, msg=f"Expected single zip by default, got {single_zips}")
+            self.assertEqual(len(single_zips), 1, msg=f"Expected single zip with --no-split, got {single_zips}")
 
             res_split = subprocess.run(
                 [

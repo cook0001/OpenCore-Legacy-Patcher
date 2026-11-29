@@ -6,7 +6,7 @@
 emulate -L zsh
 setopt NULL_GLOB
 
-SCRIPT_VERSION="1.0.1"
+SCRIPT_VERSION="1.0.2"
 SCRIPT_PATH="${0:A}"
 SCRIPT_DIR="${SCRIPT_PATH:h}"
 
@@ -18,13 +18,13 @@ ISSUE_STAGE=""
 ISSUE_NOTE=""
 SCREENSHOT_MODE="ask"
 SUDO_MODE="ask"
-LOG_WINDOW="1h"
+LOG_WINDOW="3h"
 INCLUDE_UNIFIED_LOG=1
 INCLUDE_SYSDIAGNOSE=0
 NON_INTERACTIVE=0
 REVEAL_OUTPUT=1
 FORCE_TERMINAL=0
-SPLIT_MB=0
+SPLIT_MB=24
 
 IS_RECOVERY=0
 HAS_GUI=0
@@ -75,10 +75,11 @@ Options:
   --no-screenshots          Shorthand for --screenshot-mode none
   --sudo                    Request admin privileges without asking first
   --no-sudo                 Skip admin elevation (read-only unprivileged capture)
-  --log-window WINDOW       Full unfiltered unified log window: 1h (default), 30m, 6h, or boot
+  --log-window WINDOW       Full unfiltered unified log window: 3h (default), 1h, 6h, or boot
   --no-unified-log          Skip unified log capture
   --sysdiagnose             Also capture Apple sysdiagnose (slow, large, unredacted)
-  --split-mb N              Optional: split output zip into N MB parts (default: single zip)
+  --split-mb N              Split output zip if larger than N MB (default: 24; 0 disables)
+  --no-split                Always keep everything in a single .zip file
   --non-interactive, --yes  Disable interactive prompts and use flags/defaults
   --no-reveal               Do not reveal output archive in Finder
   --terminal                Use Terminal prompts instead of native macOS dialogs
@@ -2012,11 +2013,15 @@ main() {
                 ;;
             --split-mb|--max-zip-mb)
                 SPLIT_MB="${2:-24}"
-                if [[ "$SPLIT_MB" != <-> || $SPLIT_MB -lt 1 ]]; then
-                    print -r -- "Invalid $1 value: $SPLIT_MB (must be a positive integer)" >&2
+                if [[ "$SPLIT_MB" != <-> ]]; then
+                    print -r -- "Invalid $1 value: $SPLIT_MB (must be a non-negative integer)" >&2
                     exit 1
                 fi
                 shift 2
+                ;;
+            --no-split)
+                SPLIT_MB=0
+                shift
                 ;;
             --non-interactive|--yes)
                 NON_INTERACTIVE=1
@@ -2114,7 +2119,7 @@ main() {
     print -r -- "  - Screenshots: $SCREENSHOT_COUNT captured, $ATTACHED_COUNT attached"
     if [[ $SPLIT_MODE -eq 1 ]]; then
         print -r -- ""
-        print -r -- "Bundle exceeded ${SPLIT_MB} MB (--split-mb), so it was split into multiple .zip files."
+        print -r -- "Bundle exceeded ${SPLIT_MB} MB, so it was split into ${#OUTPUT_ARCHIVES[@]} GitHub-uploadable .zip files."
         print -r -- "Attach ALL generated .zip files to your GitHub issue."
     else
         local final_sz
@@ -2122,7 +2127,7 @@ main() {
         if [[ $final_sz -gt 26214400 ]]; then
             print -r -- ""
             print -r -- "Note: Archive exceeds GitHub's 25 MB direct attachment limit."
-            print -r -- "Upload via a file-sharing link, or re-run with --split-mb 24 if you need split zips."
+            print -r -- "Upload via a file-sharing link, or re-run without --no-split to split into <=24 MB parts."
         fi
     fi
     print -r -- ""

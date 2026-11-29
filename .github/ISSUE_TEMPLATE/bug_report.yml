@@ -62,5 +62,5 @@ body:
     id: logs
     attributes:
       label: Logs, panic report, or diagnostic bundle
-      description: Download and run [Collect-OCLP-Diagnostics.command](https://github.com/cook0001/OpenCore-Legacy-Patcher/releases/tag/diagnostics-v1.0.1) (from `tools/diagnostics/`), then drag-and-drop the generated `oclp-diag-*.zip` here along with the paste-ready snippet from `SUMMARY.md`. You can also paste panic traces or OCLP logs directly.
+      description: Download and run [Collect-OCLP-Diagnostics.command](https://github.com/cook0001/OpenCore-Legacy-Patcher/releases/tag/diagnostics-v1.0.2) (from `tools/diagnostics/`), then drag-and-drop the generated `oclp-diag-*.zip` file(s) here along with the paste-ready snippet from `SUMMARY.md`. You can also paste panic traces or OCLP logs directly.
       render: text

@@ -8,10 +8,10 @@ Read-only diagnostic bundle collector for troubleshooting OpenCore Legacy Patche
 
 ### On a Running Mac
 
-1. Download `OCLP-Diagnostic-Collector-v1.0.1.zip` from the [diagnostics-v1.0.1 release](https://github.com/cook0001/OpenCore-Legacy-Patcher/releases/tag/diagnostics-v1.0.1), unzip it, and double-click `Collect-OCLP-Diagnostics.command` (if macOS blocks the first launch, right-click -> Open), or run in Terminal:
+1. Download `OCLP-Diagnostic-Collector-v1.0.2.zip` from the [diagnostics-v1.0.2 release](https://github.com/cook0001/OpenCore-Legacy-Patcher/releases/tag/diagnostics-v1.0.2), unzip it, and double-click `Collect-OCLP-Diagnostics.command` (if macOS blocks the first launch, right-click -> Open), or run in Terminal:
 
    ```sh
-   curl -fsSLO https://github.com/cook0001/OpenCore-Legacy-Patcher/releases/download/diagnostics-v1.0.1/Collect-OCLP-Diagnostics.command
+   curl -fsSLO https://github.com/cook0001/OpenCore-Legacy-Patcher/releases/download/diagnostics-v1.0.2/Collect-OCLP-Diagnostics.command
    zsh ./Collect-OCLP-Diagnostics.command
    ```
 
@@ -21,7 +21,7 @@ Read-only diagnostic bundle collector for troubleshooting OpenCore Legacy Patche
    - Optional screenshot step: capture all displays, select a specific window or region, attach existing screenshots or phone photos (for example, a verbose boot panic screen), or skip.
      On macOS 10.15+, capturing windows belonging to other apps requires Screen Recording permission for Terminal in System Settings -> Privacy & Security. If only your desktop wallpaper appears, grant access or choose the attach-existing-file option.
 
-3. When finished, a single `.zip` archive is saved to your Desktop and revealed in Finder. Attach it to your GitHub issue (if the single zip exceeds GitHub's 25 MB upload limit, share it via a link or re-run with `--split-mb 24`).
+3. When finished, the `.zip` archive is saved to your Desktop and revealed in Finder. If the bundle exceeds 24 MB, the script automatically splits it into a small number of GitHub-uploadable `.zip` parts (typically 2–3 files: core diagnostics plus unified log parts); attach all generated `.zip` files to your GitHub issue (pass `--no-split` to force a single zip).
 
 ### In macOS Recovery or for an Unbootable Volume
 
@@ -62,7 +62,7 @@ Run `zsh ./Collect-OCLP-Diagnostics.command --help` for all flags.
 - `system/`: OS version, SIP, Authenticated Root, FileVault, Gatekeeper, `nvram -p`, `pmset`, `diskutil list`/`apfs list`/snapshots, loaded kexts, `/Library/Extensions`, launch items, and `dmesg` (when elevated).
 - `oclp/`: booted OpenCore/OCLP NVRAM state, installed app versions, `/System/Library/CoreServices/OpenCore-Legacy-Patcher.plist`, KDK and Metallib inventory, sanitized global settings, and recent `OpenCore-Patcher_*.log` files.
 - `efi/`: sanitized `EFI/OC/config.plist`, ACPI/Drivers/Tools/Kexts inventory with kext versions, and `opencore-*.txt` / `Lilu_*.txt` logs from mounted or temporarily read-only-mounted EFI partitions.
-- `logs/`: recent kernel panics (`.panic`, `.ips`), `.gpuRestart`, crash reports, `/var/log/{install,system,wifi,fsck_apfs}.log`, full-boot kernel Unified Log (`kernel_full_boot.log`), subsystem-filtered slices (`kernel_and_kexts`, `graphics_and_metal`, `hardware_io`, `oclp_and_installer`), and the full unfiltered Unified Log (default last 1h, configurable via `--log-window`, plain text).
+- `logs/`: recent kernel panics (`.panic`, `.ips`), `.gpuRestart`, crash reports, `/var/log/{install,system,wifi,fsck_apfs}.log`, full-boot kernel Unified Log (`kernel_full_boot.log`), subsystem-filtered slices (`kernel_and_kexts`, `graphics_and_metal`, `hardware_io`, `oclp_and_installer`), and the full unfiltered Unified Log (default last 3h, configurable via `--log-window`, plain text).
 - `offline_target/` (optional): target volume `SystemVersion.plist`, root patch manifest, OCLP logs, crash reports, and `/var/log`.
 - `screenshots/` (optional): captured screenshots and user-attached images.
 
