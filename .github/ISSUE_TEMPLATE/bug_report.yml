@@ -61,6 +61,6 @@ body:
   - type: textarea
     id: logs
     attributes:
-      label: Logs, panic report, or diagnostic output
-      description: Attach or paste relevant OCLP logs, kernel panic traces, or `ioreg` output.
+      label: Logs, panic report, or diagnostic bundle
+      description: Run `tools/diagnostics/Collect-OCLP-Diagnostics.command` and drag-and-drop the generated `oclp-diag-*.zip` (or split `.zip` parts) here, along with the paste-ready snippet from `SUMMARY.md`. You can also paste panic traces or OCLP logs directly.
       render: text
