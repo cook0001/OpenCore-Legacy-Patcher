@@ -865,5 +865,171 @@ class PatchSysVolumeEndToEndOfflineTests(unittest.TestCase):
             self.assertTrue((data_root / "Library/LaunchAgents/com.dortania.opencore-legacy-patcher.auto-patch.plist").is_file())
 
 
+class BroadwellGraphicsCacheAndSigningTests(unittest.TestCase):
+    def test_adhoc_resign_macho_populates_text_exec_segment_fields(self):
+        import struct
+
+        text_fileoff = 0
+        text_filesize = 0x2000
+        cs_dataoff = 0x2000
+        cs_datasize = 0x1000
+
+        text_seg = struct.pack(
+            "<II16sQQQQIIII",
+            0x19,  # LC_SEGMENT_64
+            72,
+            b"__TEXT".ljust(16, b"\x00"),
+            0,
+            text_filesize,
+            text_fileoff,
+            text_filesize,
+            5,
+            5,
+            0,
+            0,
+        )
+        cs_cmd = struct.pack("<IIII", 0x1D, 16, cs_dataoff, cs_datasize)
+        header = struct.pack(
+            "<IIIIIIII",
+            0xFEEDFACF,
+            0x01000007,
+            3,
+            6,  # MH_DYLIB
+            2,
+            len(text_seg) + len(cs_cmd),
+            0,
+            0,
+        )
+        blob = bytearray(cs_dataoff + cs_datasize)
+        blob[0:len(header)] = header
+        blob[len(header):len(header) + len(text_seg)] = text_seg
+        blob[len(header) + len(text_seg):len(header) + len(text_seg) + len(cs_cmd)] = cs_cmd
+
+        sys_patch_helpers.SysPatchHelpers._adhoc_resign_macho(blob, "com.apple.libigc")
+
+        cd_off = cs_dataoff + struct.unpack_from(">I", blob, cs_dataoff + 16)[0]
+        vals = struct.unpack_from(">9I4B4I4Q", blob, cd_off)
+        self.assertEqual(vals[0], 0xFADE0C02)
+        self.assertEqual(vals[2], 0x20400)
+        self.assertEqual(vals[3], 0x2)
+        self.assertEqual(vals[18], text_fileoff)
+        self.assertEqual(vals[19], text_filesize)
+        self.assertEqual(vals[20], 0)
+
+    def test_clear_broadwell_graphics_caches_targets_metal_and_icon_caches_only(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            data_root = Path(tmp) / "TargetData"
+            should_delete = [
+                data_root / "private/var/folders/zz/ws/C/com.apple.metal/16777236_4000/functions.data",
+                data_root / "private/var/folders/zz/ws/C/WindowServer/com.apple.WindowServer/cache.bin",
+                data_root / "private/var/folders/kq/usr/C/com.apple.dock/com.apple.metal/functions.data",
+                data_root / "private/var/folders/kq/usr/C/com.apple.dock/com.apple.metalfe/fe.bin",
+                data_root / "private/var/folders/kq/usr/C/com.apple.iconservicesagent/com.apple.iconservicesagent/com.apple.metal/f.data",
+                data_root / "private/var/folders/kq/usr/C/com.apple.dock.iconcache",
+                data_root / "private/var/folders/kq/usr/C/com.apple.iconservices/store.bin",
+                data_root / "Library/Caches/com.apple.iconservices.store/item1",
+            ]
+            should_keep = [
+                data_root / "private/var/folders/kq/usr/T/com.apple.iconservicesagent/tmpfile",
+                data_root / "private/var/folders/kq/usr/C/com.apple.unrelated/data.bin",
+                data_root / "Library/Caches/com.apple.unrelated/keep.bin",
+            ]
+            for p in should_delete + should_keep:
+                p.parent.mkdir(parents=True, exist_ok=True)
+                p.write_bytes(b"x")
+
+            with mock.patch(
+                "opencore_legacy_patcher.sys_patch.sys_patch_helpers.subprocess_wrapper.run_as_root",
+                side_effect=lambda cmd, **kw: subprocess.run(cmd, **kw),
+            ):
+                sys_patch_helpers.SysPatchHelpers(_make_constants_for_host()).clear_broadwell_graphics_caches(
+                    target_data_mount=data_root,
+                )
+
+            for p in should_delete:
+                self.assertFalse(p.exists(), f"Expected cache removal: {p}")
+            for p in should_keep:
+                self.assertTrue(p.exists(), f"Unexpected removal: {p}")
+
+    @staticmethod
+    def _build_synthetic_bdw_libigc(dest: Path) -> None:
+        import struct
+
+        text_filesize = 0xA20000
+        cs_dataoff = text_filesize
+        cs_datasize = 0x20000
+        text_seg = struct.pack(
+            "<II16sQQQQIIII",
+            0x19, 72, b"__TEXT".ljust(16, b"\x00"),
+            0, text_filesize, 0, text_filesize, 5, 5, 0, 0,
+        )
+        cs_cmd = struct.pack("<IIII", 0x1D, 16, cs_dataoff, cs_datasize)
+        header = struct.pack("<IIIIIIII", 0xFEEDFACF, 0x01000007, 3, 6, 2, len(text_seg) + len(cs_cmd), 0, 0)
+
+        blob = bytearray(cs_dataoff + cs_datasize)
+        blob[0:len(header)] = header
+        blob[len(header):len(header) + len(text_seg)] = text_seg
+        blob[len(header) + len(text_seg):len(header) + len(text_seg) + len(cs_cmd)] = cs_cmd
+
+        # Populate expected HalfPromotion window, LLVM targets, and AirFunctionBuilder hook sites
+        hp_orig = bytes.fromhex(
+            "488b7ee8807f1000755f4885ff745a4889f3"
+            "f6472120"
+            "7416488b0380780801750d4c89f74889dee846000000eb3b"
+        )
+        blob[0x1D40DE:0x1D40DE + len(hp_orig)] = hp_orig
+        for off, raw in (
+            (0xA1DE00, "554889e5b8b00600"),
+            (0xA1DE10, "554889e5b8c80600"),
+            (0xA1F050, "554889e54157415641554154534883ec184189f6"),
+            (0x7718A0, "554889e54157415641554154534883ec2848894dd0"),
+            (0x0A3C69, "498d47604889442448"),
+            (0x0A3F96, "498b7f28498b4760"),
+            (0x0A4054, "488944244848895c2468"),
+            (0x0A4B84, "498b4508488b78e8"),
+            (0x0A5534, "4d8b67280f28842490000000"),
+        ):
+            b = bytes.fromhex(raw)
+            blob[off:off + len(b)] = b
+
+        dest.parent.mkdir(parents=True, exist_ok=True)
+        dest.write_bytes(blob)
+
+    def test_bdw_igc_patch_applies_both_fixes_idempotently_and_enforces_guards(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            src_root = Path(tmp) / "Universal-Binaries"
+            igc = src_root / "12.5/System/Library/Extensions/AppleIntelGraphicsShared.bundle/Contents/MacOS/libigc.dylib"
+            self._build_synthetic_bdw_libigc(igc)
+
+            helpers = sys_patch_helpers.SysPatchHelpers(_make_constants_for_host())
+            helpers.bdw_igc_patch(src_root)
+
+            patched = igc.read_bytes()
+            self.assertEqual(patched[0x1D40F0:0x1D40F4], bytes.fromhex("837f2400"))
+            self.assertEqual(patched[0x2800:0x280C], bytes.fromhex("4889f04885f60f84a3000000"))
+            self.assertEqual(patched[0x0A3C69:0x0A3C72], bytes.fromhex("e842ecf5ff0f1f4000"))
+            self.assertEqual(patched[0x0A5534:0x0A5540], bytes.fromhex("e847d4f5ff0f1f8000000000"))
+
+            # Second pass is a no-op
+            helpers.bdw_igc_patch(src_root)
+            self.assertEqual(igc.read_bytes(), patched)
+
+            # Non-zero cave guard must fail loudly
+            self._build_synthetic_bdw_libigc(igc)
+            corrupt = bytearray(igc.read_bytes())
+            corrupt[0x2810] = 0xCC
+            igc.write_bytes(corrupt)
+            with self.assertRaises(Exception):
+                helpers.bdw_igc_patch(src_root)
+
+            # Mismatched hook site must fail loudly
+            self._build_synthetic_bdw_libigc(igc)
+            corrupt = bytearray(igc.read_bytes())
+            corrupt[0x0A4B84] = 0x90
+            igc.write_bytes(corrupt)
+            with self.assertRaises(Exception):
+                helpers.bdw_igc_patch(src_root)
+
+
 if __name__ == "__main__":
     unittest.main()

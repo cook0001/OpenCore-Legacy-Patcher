@@ -150,12 +150,14 @@ class SysPatchHelpers:
         if len(data) < 32:
             raise Exception("Binary too small to be a 64-bit Mach-O")
 
-        magic, _, _, _, ncmds, _, _, _ = struct.unpack_from("<IIIIIIII", data, 0)
+        magic, _, _, filetype, ncmds, _, _, _ = struct.unpack_from("<IIIIIIII", data, 0)
         if magic != 0xFEEDFACF:
             raise Exception(f"Unsupported Mach-O magic: 0x{magic:x}")
 
         dataoff = 0
         datasize = 0
+        exec_seg_base = 0
+        exec_seg_limit = 0
         off = 32
         for _ in range(ncmds):
             if off + 8 > len(data):
@@ -163,13 +165,17 @@ class SysPatchHelpers:
             cmd, cmdsize = struct.unpack_from("<II", data, off)
             if cmdsize < 8 or off + cmdsize > len(data):
                 raise Exception(f"Invalid Mach-O load command size at offset 0x{off:x}")
-            if cmd == 0x1D:  # LC_CODE_SIGNATURE
+            if cmd == 0x19 and cmdsize >= 56:  # LC_SEGMENT_64
+                if data[off + 8:off + 24].split(b"\x00", 1)[0] == b"__TEXT":
+                    exec_seg_base, exec_seg_limit = struct.unpack_from("<QQ", data, off + 40)
+            elif cmd == 0x1D:  # LC_CODE_SIGNATURE
                 dataoff, datasize = struct.unpack_from("<II", data, off + 8)
-                break
             off += cmdsize
 
         if dataoff == 0 or datasize == 0 or dataoff + datasize > len(data):
             raise Exception("Failed to locate LC_CODE_SIGNATURE in Mach-O binary")
+
+        exec_seg_flags = 0x1 if filetype == 0x2 else 0x0  # CS_EXECSEG_MAIN_BINARY for MH_EXECUTE
 
         page_size = 4096
         ident_bytes = identifier.encode("utf-8") + b"\x00"
@@ -200,7 +206,10 @@ class SysPatchHelpers:
             0,               # platform
             12,              # pageSize (log2(4096))
             0, 0, 0, 0,      # spare2, scatterOffset, teamOffset, spare3
-            0, 0, 0, 0,      # codeLimit64, execSegBase, execSegLimit, execSegFlags
+            0,               # codeLimit64
+            exec_seg_base,
+            exec_seg_limit,
+            exec_seg_flags,
         )
         view = memoryview(data)
         hashes = b"".join(
@@ -218,43 +227,107 @@ class SysPatchHelpers:
         data[dataoff:dataoff + datasize] = superblob.ljust(datasize, b"\x00")
 
 
-    def bdw_igc_half_promotion_patch(self, source_files_path: Union[str, Path]) -> None:
+    def bdw_igc_patch(self, source_files_path: Union[str, Path]) -> None:
         """
-        Fix IGC::HalfPromotion::visitCallInst intrinsic dispatch in 12.5 libigc.dylib.
+        Apply Broadwell (Gen8) compiler fixes to Monterey 12.5 libigc.dylib:
 
-        Stock Monterey 12.5 libigc.dylib tests Function::HasLLVMReservedName
-        (testb $0x20, 0x21(%rdi)) before branching to handleLLVMIntrinsic vs
-        handleGenIntrinsic. Because GenISA intrinsics are named "llvm.genx.GenISA.*",
-        HasLLVMReservedName is always set, making handleGenIntrinsic unreachable on
-        Broadwell (Gen8) and leaving f16 saturate/gradient/rsqrt intrinsics unpromoted.
-        Replacing the check with Function::IntID != 0 (cmpl $0x0, 0x24(%rdi)) restores
-        GenISA half promotion.
+        1. IGC::HalfPromotion::visitCallInst (0x1d40f0): replaces the broken
+           Function::HasLLVMReservedName test (testb $0x20, 0x21(%rdi)), which
+           prevented GenISA intrinsics ("llvm.genx.GenISA.*") from reaching
+           handleGenIntrinsic, with Function::IntID != 0 (cmpl $0x0, 0x24(%rdi)).
+
+        2. AIR::AirFunctionBuilder::CreateAirReadTexture / CreateAirWriteTexture:
+           Monterey 12.5 predates Metal 3.0 ushort (i16) texture coordinates and
+           passes i16 coords/array/face/sample/lod directly into Gen8 sample ld
+           and Typed Surface Read/Write messages (which have no 16-bit coord
+           encoding on Gen8, causing invalid MsgLen payloads, uninitialized M8
+           GRFs, and DC0/EU hangs in RenderBox/QuartzCore). Injects a Gen8-gated
+           (eRenderCoreFamily <= 0xb) helper in the __TEXT padding cave at 0x2800
+           that zero-extends scalar i16 and vector <N x i16> operands to i32.
         """
         path = Path(source_files_path) / "12.5/System/Library/Extensions/AppleIntelGraphicsShared.bundle/Contents/MacOS/libigc.dylib"
         if not path.exists():
             logging.info(f"Error: Could not find {path}")
             raise Exception("Failed to find libigc.dylib, cannot patch!!!")
 
-        # Unique 46-byte window inside IGC::HalfPromotion::visitCallInst (0x1d40de..0x1d410c)
-        prefix = bytes.fromhex("488b7ee8807f1000755f4885ff745a4889f3")
-        suffix = bytes.fromhex("7416488b0380780801750d4c89f74889dee846000000eb3b")
-        original = prefix + bytes.fromhex("f6472120") + suffix  # testb $0x20, 0x21(%rdi)
-        patched = prefix + bytes.fromhex("837f2400") + suffix  # cmpl $0x0, 0x24(%rdi)
-
         data = bytearray(path.read_bytes())
-        if patched in data:
+        modified = False
+
+        # 1. IGC::HalfPromotion::visitCallInst (0x1d40de..0x1d410c)
+        hp_prefix = bytes.fromhex("488b7ee8807f1000755f4885ff745a4889f3")
+        hp_suffix = bytes.fromhex("7416488b0380780801750d4c89f74889dee846000000eb3b")
+        hp_orig = hp_prefix + bytes.fromhex("f6472120") + hp_suffix  # testb $0x20, 0x21(%rdi)
+        hp_patched = hp_prefix + bytes.fromhex("837f2400") + hp_suffix  # cmpl $0x0, 0x24(%rdi)
+
+        if hp_patched in data:
             logging.info("- libigc.dylib HalfPromotion patch already applied")
-            return
+        else:
+            match_count = data.count(hp_orig)
+            if match_count != 1:
+                raise Exception(f"Unexpected IGC HalfPromotion::visitCallInst signature count ({match_count}) in {path}")
+            logging.info("- Patching 12.5 libigc.dylib IGC::HalfPromotion::visitCallInst for Broadwell")
+            offset = data.find(hp_orig)
+            data[offset:offset + len(hp_orig)] = hp_patched
+            modified = True
 
-        match_count = data.count(original)
-        if match_count != 1:
-            raise Exception(f"Unexpected IGC HalfPromotion::visitCallInst signature count ({match_count}) in {path}")
+        # 2. Gen8 i16 texture coordinate promotion in CreateAirReadTexture / CreateAirWriteTexture
+        cave_offset = 0x2800
+        cave_bytes = bytes.fromhex(
+            "4889f04885f60f84a3000000488b4f20488b493083790c0b0f8f910000005548"
+            "89e5415641554154534883ec204c8b67284889f34c8b2e4d8b7424184c89f7e8"
+            "bcb5a1004939c50f850d0000004c89f7e8bbb5a100e92900000041807d08100f"
+            "853b000000493945180f85310000004c89f7e899b5a1004889c7418b7520e8cd"
+            "c7a10066c744241001014c89e74889de4889c24889e1e805f07600e903000000"
+            "4889d84883c4205b415c415d415e5dc3554889e54c89ff488b7548e840ffffff"
+            "488945484c89ff4889dee831ffffff4889c34c89ff488b7560e822ffffff4889"
+            "4560498d4760488945585dc30f1f4000554889e54c89ff4c89c6e801ffffff49"
+            "89c0498b7f28498b47605dc30f1f4000554889e54c89ff4889c6e8e1feffff48"
+            "89455848895d785dc30f1f8000000000554889e54c89ff488b7530e8c0feffff"
+            "488945304c89ff488b7550e8b0feffff488945504c89ff4889dee8a1feffff48"
+            "89c34c89ff488b7520e892feffff48894520498b4508488b78e85dc30f1f4000"
+            "554889e54c89ff4c89f6e871feffff4989c64d8b67280f2885a00000005dc3"
+        )
+        # Expected prologues for the 4 LLVM helpers targeted by relative calls in cave_bytes
+        target_checks = (
+            (0xA1DE00, bytes.fromhex("554889e5b8b00600")),                      # Type::getInt16Ty
+            (0xA1DE10, bytes.fromhex("554889e5b8c80600")),                      # Type::getInt32Ty
+            (0xA1F050, bytes.fromhex("554889e54157415641554154534883ec184189f6")),  # VectorType::get
+            (0x7718A0, bytes.fromhex("554889e54157415641554154534883ec2848894dd0")),  # IRBuilder::CreateZExtOrTrunc
+        )
+        # (file_offset, original_bytes, patched_call_and_nop_bytes)
+        tex_hooks = (
+            (0x0A3C69, bytes.fromhex("498d47604889442448"),       bytes.fromhex("e842ecf5ff0f1f4000")),        # Read: coord/face/array
+            (0x0A3F96, bytes.fromhex("498b7f28498b4760"),         bytes.fromhex("e855e9f5ff0f1f00")),          # Read: ms sample
+            (0x0A4054, bytes.fromhex("488944244848895c2468"),     bytes.fromhex("e8b7e8f5ff0f1f440000")),      # Read: lod
+            (0x0A4B84, bytes.fromhex("498b4508488b78e8"),         bytes.fromhex("e8a7ddf5ff0f1f00")),          # Write: coord/face/array/sample
+            (0x0A5534, bytes.fromhex("4d8b67280f28842490000000"), bytes.fromhex("e847d4f5ff0f1f8000000000")),  # Write: lod
+        )
 
-        logging.info("- Patching 12.5 libigc.dylib IGC::HalfPromotion::visitCallInst for Broadwell")
-        offset = data.find(original)
-        data[offset:offset + len(original)] = patched
-        self._adhoc_resign_macho(data, "com.apple.libigc")
-        path.write_bytes(data)
+        i16_already_applied = (
+            data[cave_offset:cave_offset + len(cave_bytes)] == cave_bytes
+            and all(data[off:off + len(pat)] == pat for off, _, pat in tex_hooks)
+        )
+        if i16_already_applied:
+            logging.info("- libigc.dylib Gen8 i16 texture coordinate patch already applied")
+        else:
+            for off, expected in target_checks:
+                if data[off:off + len(expected)] != expected:
+                    raise Exception(f"Unexpected libigc.dylib target prologue at 0x{off:x} in {path}")
+            if data[cave_offset:cave_offset + len(cave_bytes)] != bytes(len(cave_bytes)):
+                raise Exception(f"Expected zeroed __TEXT cave at 0x{cave_offset:x} in {path}")
+            for off, orig, _ in tex_hooks:
+                if data[off:off + len(orig)] != orig:
+                    raise Exception(f"Unexpected AirFunctionBuilder bytes at 0x{off:x} in {path}")
+
+            logging.info("- Patching 12.5 libigc.dylib Gen8 i16 texture coordinate promotion for Broadwell")
+            data[cave_offset:cave_offset + len(cave_bytes)] = cave_bytes
+            for off, _, pat in tex_hooks:
+                data[off:off + len(pat)] = pat
+            modified = True
+
+        if modified:
+            self._adhoc_resign_macho(data, "com.apple.libigc")
+            path.write_bytes(data)
 
 
     def generate_patchset_plist(
@@ -367,6 +440,59 @@ class SysPatchHelpers:
         # Reference:
         #   To reverse write lock:
         #   'chflags nouchg /private/var/folders/*/*/*/WindowServer'
+
+
+    def clear_broadwell_graphics_caches(
+        self,
+        target_data_mount: Optional[Union[str, Path]] = None,
+    ) -> None:
+        """
+        Purge stale Metal shader and icon caches on the Data volume after patching
+        12.5 libigc.dylib for Broadwell.
+
+        AppleIntelBDWGraphicsMTLDriver's generateUUID256: hashes only hwCaps and its
+        compile timestamp, and Metal.framework keys MTLCompilerFSCache solely on that
+        UUID plus Metal's own timestamp. Patching libigc.dylib alone never invalidates
+        existing com.apple.metal shader caches or cached IconServices/Dock bitmaps.
+        """
+        data_root = (
+            Path(target_data_mount)
+            if (target_data_mount and str(target_data_mount) not in ("", "/"))
+            else Path("/")
+        )
+        logging.info("- Clearing Broadwell Metal shader and icon caches")
+
+        var_folders = data_root / "private/var/folders"
+        if var_folders.is_dir():
+            subprocess_wrapper.run_as_root(
+                [
+                    "/usr/bin/find",
+                    str(var_folders),
+                    "-mindepth", "4",
+                    "-maxdepth", "6",
+                    "-path", f"{var_folders}/*/*/C/*",
+                    "(",
+                    "-name", "com.apple.metal",
+                    "-o", "-name", "com.apple.metalfe",
+                    "-o", "-name", "com.apple.WindowServer",
+                    "-o", "-name", "com.apple.dock.iconcache",
+                    "-o", "-name", "com.apple.iconservices",
+                    "-o", "-name", "com.apple.iconservicesagent",
+                    ")",
+                    "-prune",
+                    "-exec", "/bin/rm", "-rf", "{}", "+",
+                ],
+                stdout=subprocess.PIPE,
+                stderr=subprocess.STDOUT,
+            )
+
+        iconservices_store = data_root / "Library/Caches/com.apple.iconservices.store"
+        if iconservices_store.exists():
+            subprocess_wrapper.run_as_root(
+                ["/bin/rm", "-rf", str(iconservices_store)],
+                stdout=subprocess.PIPE,
+                stderr=subprocess.STDOUT,
+            )
 
 
     def install_rsr_repair_binary(

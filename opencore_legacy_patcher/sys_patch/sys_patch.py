@@ -640,6 +640,11 @@ class PatchSysVolume:
                 detected_os=self._target_os,
             )
 
+        if "Intel Broadwell" in required_patches:
+            helpers.clear_broadwell_graphics_caches(
+                target_data_mount=self.mount_location_data if self.is_offline_target else None,
+            )
+
         self._write_patchset(required_patches)
 
 
@@ -777,9 +782,9 @@ class PatchSysVolume:
         if "Intel Sandy Bridge" in required_patches:
             sys_patch_helpers.SysPatchHelpers(self.constants).snb_board_id_patch(source_files_path)
 
-        # Fix Broadwell IGC HalfPromotion::visitCallInst intrinsic dispatch in 12.5 libigc.dylib
+        # Fix Broadwell IGC HalfPromotion and Gen8 i16 texture coordinate handling in 12.5 libigc.dylib
         if "Intel Broadwell" in required_patches:
-            sys_patch_helpers.SysPatchHelpers(self.constants).bdw_igc_half_promotion_patch(source_files_path)
+            sys_patch_helpers.SysPatchHelpers(self.constants).bdw_igc_patch(source_files_path)
 
         # Ensure KDK is properly installed
         self._merge_kdk_with_root(save_hid_cs=True if "Legacy USB 1.1" in required_patches else False)
