@@ -30,7 +30,7 @@ jobs:
       ORG_MAC_NOTARIZATION_PASSWORD: ${{ secrets.ORG_MAC_NOTARIZATION_PASSWORD }}
 
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@v7
 
       - name: Install Universal2 Python 3.11
         run: |
@@ -179,34 +179,39 @@ jobs:
           cp dist/AutoPkg-Assets-OCPBP.pkg release_artifacts/
 
       - name: Upload Release Artifact Bundle
-        uses: actions/upload-artifact@v4
+        uses: actions/upload-artifact@v7
         with:
           name: OpenCore-Legacy-Patcher-Artifacts
           path: release_artifacts/
+          retention-days: 3
 
       - name: Upload Standard OpenCore-Patcher.pkg (Nightly)
-        uses: actions/upload-artifact@v4
+        uses: actions/upload-artifact@v7
         with:
           name: OpenCore-Patcher.pkg
           path: dist/OpenCore-Patcher.pkg
+          retention-days: 3
 
       - name: Upload OCPBP OpenCore-Patcher-OCPBP.pkg (Nightly)
-        uses: actions/upload-artifact@v4
+        uses: actions/upload-artifact@v7
         with:
           name: OpenCore-Patcher-OCPBP.pkg
           path: dist/OpenCore-Patcher-OCPBP.pkg
+          retention-days: 3
 
       - name: Upload Standard AutoPkg-Assets.pkg (Nightly)
-        uses: actions/upload-artifact@v4
+        uses: actions/upload-artifact@v7
         with:
           name: AutoPkg-Assets.pkg
           path: dist/AutoPkg-Assets.pkg
+          retention-days: 3
 
       - name: Upload OCPBP AutoPkg-Assets-OCPBP.pkg (Nightly)
-        uses: actions/upload-artifact@v4
+        uses: actions/upload-artifact@v7
         with:
           name: AutoPkg-Assets-OCPBP.pkg
           path: dist/AutoPkg-Assets-OCPBP.pkg
+          retention-days: 3
 
       - name: Attach Assets to Published GitHub Release
         if: github.event_name == 'release' && (github.event.action == 'published' || github.event.action == 'prereleased')
