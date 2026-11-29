@@ -1,0 +1,81 @@
+name: Diagnostic bundle / Troubleshooting
+description: Submit an oclp-diag-*.zip bundle from Collect-OCLP-Diagnostics.command for troubleshooting help
+title: "[Diagnostics]: "
+labels: ["diagnostics"]
+body:
+  - type: markdown
+    attributes:
+      value: |
+        Use this form to submit diagnostic data collected with `Collect-OCLP-Diagnostics.command`:
+
+        1. Download `OCLP-Diagnostic-Collector-v1.0.2.zip` (or raw `Collect-OCLP-Diagnostics.command`) from the [diagnostics-v1.0.2 release](https://github.com/cook0001/OpenCore-Legacy-Patcher/releases/tag/diagnostics-v1.0.2) and run it (unzip and double-click, or run `zsh ./Collect-OCLP-Diagnostics.command`).
+        2. Approve the optional admin prompt when possible so sanitized EFI configs (`config.plist`, `opencore-*.txt`) and `dmesg` are included. On unbootable Macs, run from RecoveryOS Terminal (`--target "/Volumes/Macintosh HD"`).
+        3. Drag and drop all generated `oclp-diag-*.zip` files into the **Diagnostic bundle attachment** field below. Serial numbers, MLB/ROM/UUIDs, MAC addresses, Wi-Fi SSIDs, emails, and local usernames are automatically redacted before zipping.
+
+  - type: dropdown
+    id: stage
+    attributes:
+      label: Where does the issue happen?
+      options:
+        - Building or installing OpenCore EFI
+        - macOS installer download or USB creation
+        - Booting macOS (pre-login / kernel panic)
+        - Post-install root patching
+        - Graphics / Metal / OpenCL / Video acceleration
+        - Wi-Fi / Bluetooth / Audio / USB / Hardware
+        - GUI / Settings / Updater
+        - Other
+    validations:
+      required: true
+
+  - type: dropdown
+    id: capture_mode
+    attributes:
+      label: How was the diagnostic bundle collected?
+      options:
+        - Booted macOS (with admin elevation - includes EFI and dmesg)
+        - Booted macOS (unprivileged - skipped admin prompt)
+        - macOS Recovery / Safe Mode (with offline target volume)
+        - Other
+    validations:
+      required: true
+
+  - type: textarea
+    id: summary_snippet
+    attributes:
+      label: System summary (from SUMMARY.md)
+      description: Paste the "Paste-Ready GitHub Issue Snippet" block from `SUMMARY.md` inside your zip (or list your Mac model, macOS version/build, and OCLP version).
+      placeholder: |
+        Model: MacPro6,1 (SMBIOS: MacPro6,1, OCLP Build: MacPro6,1)
+        macOS: 26.x (25Gxxx) | XNU 25.x.x
+        Booted OC / OCLP: ...
+        Root Patches: ...
+      render: text
+    validations:
+      required: true
+
+  - type: textarea
+    id: problem
+    attributes:
+      label: What happened?
+      description: Describe the issue, steps to reproduce, and any non-default OCLP settings, KDK versions, or third-party kexts.
+    validations:
+      required: true
+
+  - type: textarea
+    id: bundle
+    attributes:
+      label: Diagnostic bundle attachment (oclp-diag-*.zip) and screenshots
+      description: Drag and drop all generated `oclp-diag-*.zip` files here (if split into `part1-core.zip` and `part2-*.zip`, attach every part). Also attach any panic or screen photos not already inside `screenshots/`.
+    validations:
+      required: true
+
+  - type: checkboxes
+    id: checklist
+    attributes:
+      label: Pre-submission check
+      options:
+        - label: I attached all generated `oclp-diag-*.zip` files (or included a download link if larger than 25 MB).
+          required: true
+        - label: I am reporting an issue on this fork (`cook0001/OpenCore-Legacy-Patcher`).
+          required: true
