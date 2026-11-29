@@ -3,6 +3,8 @@ sys_patch_helpers.py: Additional support functions for sys_patch.py
 """
 
 import os
+import struct
+import hashlib
 import logging
 import plistlib
 import subprocess
@@ -75,6 +77,123 @@ class SysPatchHelpers:
             data = data.replace(board_to_patch_hex, reported_board_hex)
             with open(path, 'wb') as f:
                 f.write(data)
+
+
+    @staticmethod
+    def _adhoc_resign_macho(data: bytearray, identifier: str) -> None:
+        """
+        Rebuilds an embedded Mach-O 64-bit LC_CODE_SIGNATURE in place with an
+        ad-hoc SHA-256 CodeDirectory, avoiding external codesign_allocate / CLT
+        dependencies when binary-patching userspace libraries.
+        """
+        if len(data) < 32:
+            raise Exception("Binary too small to be a 64-bit Mach-O")
+
+        magic, _, _, _, ncmds, _, _, _ = struct.unpack_from("<IIIIIIII", data, 0)
+        if magic != 0xFEEDFACF:
+            raise Exception(f"Unsupported Mach-O magic: 0x{magic:x}")
+
+        dataoff = 0
+        datasize = 0
+        off = 32
+        for _ in range(ncmds):
+            if off + 8 > len(data):
+                break
+            cmd, cmdsize = struct.unpack_from("<II", data, off)
+            if cmdsize < 8 or off + cmdsize > len(data):
+                raise Exception(f"Invalid Mach-O load command size at offset 0x{off:x}")
+            if cmd == 0x1D:  # LC_CODE_SIGNATURE
+                dataoff, datasize = struct.unpack_from("<II", data, off + 8)
+                break
+            off += cmdsize
+
+        if dataoff == 0 or datasize == 0 or dataoff + datasize > len(data):
+            raise Exception("Failed to locate LC_CODE_SIGNATURE in Mach-O binary")
+
+        page_size = 4096
+        ident_bytes = identifier.encode("utf-8") + b"\x00"
+        n_code_slots = (dataoff + page_size - 1) // page_size
+        cd_fmt = ">9I4B4I4Q"
+        cd_header_size = struct.calcsize(cd_fmt)
+        hash_offset = cd_header_size + len(ident_bytes)
+        cd_length = hash_offset + n_code_slots * 32
+        sb_header_size = 20  # CS_SuperBlob (12B) + 1 CS_BlobIndex (8B)
+        sb_length = sb_header_size + cd_length
+
+        if sb_length > datasize:
+            raise Exception(f"Ad-hoc CodeSignature ({sb_length}B) exceeds LC_CODE_SIGNATURE allocation ({datasize}B)")
+
+        cd_header = struct.pack(
+            cd_fmt,
+            0xFADE0C02,      # CSMAGIC_CODEDIRECTORY
+            cd_length,
+            0x20400,         # version
+            0x2,             # CS_ADHOC
+            hash_offset,
+            cd_header_size,  # identOffset
+            0,               # nSpecialSlots
+            n_code_slots,
+            dataoff,         # codeLimit
+            32,              # hashSize (SHA-256)
+            2,               # kSecCodeSignatureHashSHA256
+            0,               # platform
+            12,              # pageSize (log2(4096))
+            0, 0, 0, 0,      # spare2, scatterOffset, teamOffset, spare3
+            0, 0, 0, 0,      # codeLimit64, execSegBase, execSegLimit, execSegFlags
+        )
+        view = memoryview(data)
+        hashes = b"".join(
+            hashlib.sha256(view[pos:min(pos + page_size, dataoff)]).digest()
+            for pos in range(0, dataoff, page_size)
+        )
+        view.release()
+
+        superblob = b"".join([
+            struct.pack(">IIIII", 0xFADE0CC0, sb_length, 1, 0, sb_header_size),
+            cd_header,
+            ident_bytes,
+            hashes,
+        ])
+        data[dataoff:dataoff + datasize] = superblob.ljust(datasize, b"\x00")
+
+
+    def bdw_igc_half_promotion_patch(self, source_files_path: Union[str, Path]) -> None:
+        """
+        Fix IGC::HalfPromotion::visitCallInst intrinsic dispatch in 12.5 libigc.dylib.
+
+        Stock Monterey 12.5 libigc.dylib tests Function::HasLLVMReservedName
+        (testb $0x20, 0x21(%rdi)) before branching to handleLLVMIntrinsic vs
+        handleGenIntrinsic. Because GenISA intrinsics are named "llvm.genx.GenISA.*",
+        HasLLVMReservedName is always set, making handleGenIntrinsic unreachable on
+        Broadwell (Gen8) and leaving f16 saturate/gradient/rsqrt intrinsics unpromoted.
+        Replacing the check with Function::IntID != 0 (cmpl $0x0, 0x24(%rdi)) restores
+        GenISA half promotion.
+        """
+        path = Path(source_files_path) / "12.5/System/Library/Extensions/AppleIntelGraphicsShared.bundle/Contents/MacOS/libigc.dylib"
+        if not path.exists():
+            logging.info(f"Error: Could not find {path}")
+            raise Exception("Failed to find libigc.dylib, cannot patch!!!")
+
+        # Unique 46-byte window inside IGC::HalfPromotion::visitCallInst (0x1d40de..0x1d410c)
+        prefix = bytes.fromhex("488b7ee8807f1000755f4885ff745a4889f3")
+        suffix = bytes.fromhex("7416488b0380780801750d4c89f74889dee846000000eb3b")
+        original = prefix + bytes.fromhex("f6472120") + suffix  # testb $0x20, 0x21(%rdi)
+        patched = prefix + bytes.fromhex("837f2400") + suffix  # cmpl $0x0, 0x24(%rdi)
+
+        data = bytearray(path.read_bytes())
+        if patched in data:
+            logging.info("- libigc.dylib HalfPromotion patch already applied")
+            return
+
+        match_count = data.count(original)
+        if match_count != 1:
+            raise Exception(f"Unexpected IGC HalfPromotion::visitCallInst signature count ({match_count}) in {path}")
+
+        logging.info("- Patching 12.5 libigc.dylib IGC::HalfPromotion::visitCallInst for Broadwell")
+        offset = data.find(original)
+        data[offset:offset + len(original)] = patched
+        self._adhoc_resign_macho(data, "com.apple.libigc")
+        path.write_bytes(data)
 
 
     def generate_patchset_plist(self, patchset: dict, file_name: str, kdk_used: Path, metallib_used: Path):

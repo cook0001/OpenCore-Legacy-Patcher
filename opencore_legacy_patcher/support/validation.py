@@ -243,6 +243,9 @@ class PatcherValidation:
         self.constants.computer.reported_board_id = "Mac-7BA5B2DFE22DDD8C"
         sys_patch_helpers.SysPatchHelpers(self.constants).snb_board_id_patch(self.constants.payload_local_binaries_root_path)
 
+        logging.info("Validating Broadwell IGC HalfPromotion patcher")
+        sys_patch_helpers.SysPatchHelpers(self.constants).bdw_igc_half_promotion_patch(self.constants.payload_local_binaries_root_path)
+
         if self.verify_unused_files is True:
             self._find_unused_files()
 
