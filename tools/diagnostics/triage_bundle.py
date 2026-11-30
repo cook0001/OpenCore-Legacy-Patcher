@@ -21,6 +21,8 @@ TEXT_EXTENSIONS = {
     ".ips",
     ".crash",
     ".diag",
+    ".spin",
+    ".hang",
     ".gpuRestart",
 }
 
@@ -49,7 +51,7 @@ OCLP_ERROR_RE = re.compile(
 )
 
 SYSTEM_SIGNAL_RE = re.compile(
-    r"(panic\(cpu|GPU Reset|GPU Hang|WindowServer.*\b(?:crash|fault|abort|timeout)\b|AMFI.*\b(?:kill|reject|invalid)\b|Code Signature Invalid|IO80211.*\b(?:fail|error|timeout)\b|kdk.*\b(?:fail|error|missing)\b|Sandbox:.*deny)",
+    r"(panic\(cpu|GPU Reset|GPU Hang|watchdog timeout|WindowServer.*\b(?:crash|fault|abort|timeout)\b|Setup Assistant.*\b(?:hang|freeze|crash|error|timeout|stall)\b|AMFI.*\b(?:kill|reject|invalid)\b|Code Signature Invalid|IO80211.*\b(?:fail|error|timeout)\b|kdk.*\b(?:fail|error|missing)\b|Sandbox:.*deny)",
     re.IGNORECASE,
 )
 
@@ -381,7 +383,14 @@ def _collect_log_signals(bundle: BundleReader) -> dict[str, list[str]]:
                     if len(oclp_errors) >= 20:
                         break
 
-    sys_files = bundle.list_files("logs/unified_filtered/") + ["system/dmesg.txt"]
+    sys_files = (
+        bundle.list_files("logs/unified_filtered/")
+        + [
+            "system/dmesg.txt",
+            "offline_target/unified_logs/target_boot_kernel.log",
+            "offline_target/unified_logs/target_setup_graphics_hid.log",
+        ]
+    )
     for rel in sys_files:
         text = bundle.read_text(rel)
         if not text:
@@ -489,10 +498,23 @@ def build_triage_report(bundle: BundleReader) -> dict[str, Any]:
 
     offline_info: Optional[dict[str, Any]] = None
     if bundle.list_files("offline_target/"):
+        target_info_text = bundle.read_text("offline_target/target_info.txt")
+        setup_done: Optional[bool] = None
+        if "Present (Setup Assistant completed)" in target_info_text:
+            setup_done = True
+        elif "MISSING (Setup Assistant" in target_info_text:
+            setup_done = False
+
+        offline_unified = [
+            {"file": Path(r).name, "bytes": bundle.file_size(r)}
+            for r in bundle.list_files("offline_target/unified_logs/")
+        ]
         offline_info = {
-            "target_info_present": bool(bundle.read_text("offline_target/target_info.txt")),
+            "target_info_present": bool(target_info_text),
+            "setup_assistant_done": setup_done,
             "oclp_logs": [Path(r).name for r in bundle.list_files("offline_target/oclp_logs/")],
             "diagnostic_reports": _summarize_diagnostic_reports(bundle, "offline_target/diagnostic_reports/"),
+            "unified_logs": offline_unified,
         }
 
     cpu_line = ""
@@ -637,10 +659,19 @@ def render_text_report(report: dict[str, Any]) -> str:
     if report.get("offline_target"):
         off = report["offline_target"]
         lines.append("")
-        lines.append(
-            f"Offline Target Volume: {len(off['oclp_logs'])} OCLP logs, "
-            f"{len(off['diagnostic_reports'])} diagnostic reports"
+        setup_str = (
+            "done"
+            if off.get("setup_assistant_done") is True
+            else ("MISSING (.AppleSetupDone absent)" if off.get("setup_assistant_done") is False else "unknown")
         )
+        lines.append(
+            f"Offline Target Volume: SetupAssistant={setup_str} | "
+            f"{len(off['oclp_logs'])} OCLP logs, {len(off['diagnostic_reports'])} diagnostic reports"
+        )
+        for rep in off.get("diagnostic_reports", [])[:10]:
+            lines.append(f"  - {rep['file']} ({rep['process']}): {rep['summary']}")
+        for ul in off.get("unified_logs", []):
+            lines.append(f"  - unified: {ul['file']} ({ul['bytes'] // 1024} KB)")
 
     shots = report.get("screenshots", [])
     lines.append("")

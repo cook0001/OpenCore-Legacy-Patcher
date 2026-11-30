@@ -549,6 +549,99 @@ class TestCollectorScriptMacOS(unittest.TestCase):
             report = json.loads(report_buf.getvalue())
             self.assertEqual(len(report["screenshots"]), 1)
 
+    def test_offline_target_unified_logs_and_hang_capture(self) -> None:
+        with tempfile.TemporaryDirectory() as td:
+            td_path = Path(td)
+            out_dir = td_path / "out"
+            out_dir.mkdir()
+
+            mock_target = td_path / "MockTarget"
+            (mock_target / "System/Library/CoreServices").mkdir(parents=True)
+            (mock_target / "Library/Logs/DiagnosticReports/Retired").mkdir(parents=True)
+            (mock_target / "private/var/log").mkdir(parents=True)
+            (mock_target / "private/var/db").mkdir(parents=True)
+
+            (mock_target / "System/Library/CoreServices/SystemVersion.plist").write_bytes(
+                plistlib.dumps({"ProductVersion": "26.1", "ProductBuildVersion": "25B123"})
+            )
+            # Intentionally omit private/var/db/.AppleSetupDone to simulate Hello screen freeze
+            (mock_target / "Library/Logs/DiagnosticReports/Setup Assistant_2026-11-29.hang").write_text(
+                "Process:         Setup Assistant [412]\n"
+                "Path:            /Users/victim/Test\n"
+                "Event:           hang\n",
+                encoding="utf-8",
+            )
+            (mock_target / "Library/Logs/DiagnosticReports/WindowServer_2026-11-29.spin").write_text(
+                "Process:         WindowServer [183]\n"
+                "Event:           spin\n",
+                encoding="utf-8",
+            )
+            (mock_target / "Library/Logs/DiagnosticReports/Retired/Retired_2026-11-28.hang").write_text(
+                "Process:         loginwindow [150]\n",
+                encoding="utf-8",
+            )
+
+            # Symlink live system diagnostics + uuidtext so log show --directory decodes real tracev3
+            os.symlink("/private/var/db/diagnostics", mock_target / "private/var/db/diagnostics")
+            os.symlink("/private/var/db/uuidtext", mock_target / "private/var/db/uuidtext")
+
+            res = subprocess.run(
+                [
+                    "/bin/zsh",
+                    str(COLLECTOR_SCRIPT),
+                    "--non-interactive",
+                    "--no-sudo",
+                    "--no-screenshots",
+                    "--no-unified-log",
+                    "--no-reveal",
+                    "--target",
+                    str(mock_target),
+                    "--target-log-window",
+                    "30m",
+                    "--out",
+                    str(out_dir),
+                ],
+                capture_output=True,
+                text=True,
+                timeout=120,
+            )
+            self.assertEqual(res.returncode, 0, msg=f"STDOUT:\n{res.stdout}\nSTDERR:\n{res.stderr}")
+            zips = sorted(out_dir.glob("oclp-diag-*.zip"))
+            self.assertTrue(zips, msg="Expected at least one diagnostic zip")
+
+            with self.triage.BundleReader(zips) as bundle:
+                target_info = bundle.read_text("offline_target/target_info.txt")
+                self.assertIn("MISSING (Setup Assistant / Hello screen has not completed)", target_info)
+                self.assertIn("=== Target APFS Snapshots ===", target_info)
+
+                diag_names = [Path(r).name for r in bundle.list_files("offline_target/diagnostic_reports/")]
+                self.assertIn("Setup Assistant_2026-11-29.hang", diag_names)
+                self.assertIn("WindowServer_2026-11-29.spin", diag_names)
+                self.assertIn("Retired_2026-11-28.hang", diag_names)
+
+                hang_text = bundle.read_text("offline_target/diagnostic_reports/Setup Assistant_2026-11-29.hang")
+                self.assertNotIn("victim", hang_text)
+                self.assertIn("/Users/[REDACTED]/Test", hang_text)
+
+                full_target_log = bundle.read_text("offline_target/unified_logs/target_boot_full.log")
+                self.assertGreater(len(full_target_log.splitlines()), 5)
+                self.assertIsNotNone(bundle.read_bytes("offline_target/unified_logs/target_setup_graphics_hid.log"))
+                self.assertIsNone(bundle.read_bytes("offline_target/unified_logs/RECOVERY_FALLBACK.txt"))
+
+                findings = self.triage.audit_redaction(bundle)
+                self.assertEqual(findings, [], msg=f"Redaction audit findings: {findings}")
+
+            report_buf = io.StringIO()
+            with redirect_stdout(report_buf):
+                rc = self.triage.main([str(z) for z in zips] + ["--json"])
+            self.assertEqual(rc, 0)
+            report = json.loads(report_buf.getvalue())
+            self.assertIsNotNone(report["offline_target"])
+            self.assertFalse(report["offline_target"]["setup_assistant_done"])
+            unified_names = {u["file"] for u in report["offline_target"]["unified_logs"]}
+            self.assertIn("target_boot_full.log", unified_names)
+            self.assertIn("target_setup_graphics_hid.log", unified_names)
+
 
 if __name__ == "__main__":
     unittest.main()

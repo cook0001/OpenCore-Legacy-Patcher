@@ -6,7 +6,7 @@
 emulate -L zsh
 setopt NULL_GLOB
 
-SCRIPT_VERSION="1.0.2"
+SCRIPT_VERSION="1.0.3"
 SCRIPT_PATH="${0:A}"
 SCRIPT_DIR="${SCRIPT_PATH:h}"
 
@@ -19,7 +19,9 @@ ISSUE_NOTE=""
 SCREENSHOT_MODE="ask"
 SUDO_MODE="ask"
 LOG_WINDOW="3h"
+TARGET_LOG_WINDOW="boot"
 INCLUDE_UNIFIED_LOG=1
+INCLUDE_TARGET_UNIFIED_LOG=1
 INCLUDE_SYSDIAGNOSE=0
 NON_INTERACTIVE=0
 REVEAL_OUTPUT=1
@@ -75,8 +77,10 @@ Options:
   --no-screenshots          Shorthand for --screenshot-mode none
   --sudo                    Request admin privileges without asking first
   --no-sudo                 Skip admin elevation (read-only unprivileged capture)
-  --log-window WINDOW       Full unfiltered unified log window: 3h (default), 1h, 6h, or boot
-  --no-unified-log          Skip unified log capture
+  --log-window WINDOW       Live host unfiltered unified log window: 3h (default), 1h, 6h, or boot
+  --no-unified-log          Skip live host unified log capture (useful in RecoveryOS with --target)
+  --target-log-window WIN   Offline --target unified log window: boot (default) or duration (e.g. 1h)
+  --no-target-unified-log   Skip offline --target unified log capture
   --sysdiagnose             Also capture Apple sysdiagnose (slow, large, unredacted)
   --split-mb N              Split output zip if larger than N MB (default: 24; 0 disables)
   --no-split                Always keep everything in a single .zip file
@@ -619,13 +623,15 @@ run_privileged_helper() {
     local caller_uid="$2"
     local caller_gid="$3"
     local offline_target="${4:-}"
+    local target_log_flag="${5:-1}"
+    local target_log_win="${6:-boot}"
 
     if [[ $EUID -ne 0 ]]; then
         print -r -- "Privileged helper requires root." >&2
         exit 1
     fi
 
-    /bin/mkdir -p "$priv_dir/efi" "$priv_dir/var_log" "$priv_dir/diagnostic_reports" "$priv_dir/offline_var_log" "$priv_dir/offline_diag"
+    /bin/mkdir -p "$priv_dir/efi" "$priv_dir/var_log" "$priv_dir/diagnostic_reports" "$priv_dir/offline_var_log" "$priv_dir/offline_diag" "$priv_dir/offline_unified"
 
     local -a temp_mounts=()
     local mnt_root
@@ -687,7 +693,7 @@ run_privileged_helper() {
     done
 
     local lf
-    for lf in /private/var/log/install.log /private/var/log/system.log /private/var/log/wifi.log /private/var/log/fsck_apfs.log /private/var/log/fsck_hfs.log /private/var/log/kernel.log; do
+    for lf in /private/var/log/install.log /private/var/log/system.log /private/var/log/wifi.log /private/var/log/fsck_apfs.log /private/var/log/fsck_hfs.log /private/var/log/kernel.log /private/var/log/displaypolicyd.log; do
         [[ -f "$lf" && -r "$lf" ]] || continue
         /usr/bin/tail -n 25000 "$lf" > "$priv_dir/var_log/${lf:t}" 2>/dev/null || true
     done
@@ -699,7 +705,11 @@ run_privileged_helper() {
         /Library/Logs/DiagnosticReports/*.ips(N.om[1,40])
         /Library/Logs/DiagnosticReports/*.crash(N.om[1,25])
         /Library/Logs/DiagnosticReports/*.diag(N.om[1,15])
+        /Library/Logs/DiagnosticReports/*.spin(N.om[1,15])
+        /Library/Logs/DiagnosticReports/*.hang(N.om[1,15])
         /Library/Logs/DiagnosticReports/Retired/*.panic(N.om[1,10])
+        /Library/Logs/DiagnosticReports/Retired/*.gpuRestart(N.om[1,10])
+        /Library/Logs/DiagnosticReports/Retired/*.hang(N.om[1,10])
     )
     for df in "${diag_files[@]}"; do
         [[ -f "$df" && -r "$df" ]] || continue
@@ -711,7 +721,7 @@ run_privileged_helper() {
         if [[ -d "${offline_target} - Data" ]]; then
             data_root="${offline_target} - Data"
         fi
-        for lf in "$data_root"/private/var/log/install.log "$data_root"/private/var/log/system.log "$data_root"/private/var/log/wifi.log "$data_root"/private/var/log/fsck_apfs.log; do
+        for lf in "$data_root"/private/var/log/install.log "$data_root"/private/var/log/system.log "$data_root"/private/var/log/wifi.log "$data_root"/private/var/log/fsck_apfs.log "$data_root"/private/var/log/displaypolicyd.log "$data_root"/private/var/log/CDIS.custom; do
             [[ -f "$lf" && -r "$lf" ]] || continue
             /usr/bin/tail -n 25000 "$lf" > "$priv_dir/offline_var_log/${lf:t}" 2>/dev/null || true
         done
@@ -720,11 +730,25 @@ run_privileged_helper() {
             "$data_root"/Library/Logs/DiagnosticReports/*.gpuRestart(N.om[1,15])
             "$data_root"/Library/Logs/DiagnosticReports/*.ips(N.om[1,30])
             "$data_root"/Library/Logs/DiagnosticReports/*.crash(N.om[1,20])
+            "$data_root"/Library/Logs/DiagnosticReports/*.diag(N.om[1,15])
+            "$data_root"/Library/Logs/DiagnosticReports/*.spin(N.om[1,15])
+            "$data_root"/Library/Logs/DiagnosticReports/*.hang(N.om[1,15])
+            "$data_root"/Library/Logs/DiagnosticReports/Retired/*.panic(N.om[1,10])
+            "$data_root"/Library/Logs/DiagnosticReports/Retired/*.gpuRestart(N.om[1,10])
+            "$data_root"/Library/Logs/DiagnosticReports/Retired/*.hang(N.om[1,10])
         )
         for df in "${off_diags[@]}"; do
             [[ -f "$df" && -r "$df" ]] || continue
             /bin/cp "$df" "$priv_dir/offline_diag/${df:t}" 2>/dev/null || true
         done
+        if [[ "$target_log_flag" == "1" && -x "/usr/bin/log" && -d "$data_root/private/var/db/diagnostics" ]]; then
+            /usr/bin/log show --directory "$data_root/private/var/db/diagnostics" --last "$target_log_win" \
+                --predicate 'process == "kernel"' --style compact --color none \
+                > "$priv_dir/offline_unified/target_boot_kernel.raw" 2>&1 || true
+            /usr/bin/log show --directory "$data_root/private/var/db/diagnostics" --last "$target_log_win" \
+                --style compact --color none \
+                > "$priv_dir/offline_unified/target_boot_full.raw" 2>&1 || true
+        fi
     fi
 
     exit 0
@@ -789,7 +813,7 @@ run_optional_elevation() {
         ELEVATED=1
         ELEVATION_METHOD="already_root"
         log_msg "Running as root; collecting EFI partitions, dmesg, and protected system logs."
-        /bin/zsh "$SCRIPT_PATH" --privileged-helper "$priv_dir" "$uid" "$gid" "$TARGET_VOL" || log_warn "Privileged helper exited with errors"
+        /bin/zsh "$SCRIPT_PATH" --privileged-helper "$priv_dir" "$uid" "$gid" "$TARGET_VOL" "$INCLUDE_TARGET_UNIFIED_LOG" "$TARGET_LOG_WINDOW" || log_warn "Privileged helper exited with errors"
         record_section "elevation" "ok" "already_root"
         return 0
     fi
@@ -828,14 +852,16 @@ If you click Skip, all standard hardware, OCLP, crash, and unified logs are stil
     if [[ $do_elevate -eq 1 ]]; then
         log_msg "Requesting one-time admin authorization for read-only EFI/dmesg capture..."
         if [[ $USE_DIALOGS -eq 1 ]]; then
-            if /usr/bin/osascript - "$SCRIPT_PATH" "$priv_dir" "$uid" "$gid" "$TARGET_VOL" <<'APPLESCRIPT' >/dev/null 2>&1
+            if /usr/bin/osascript - "$SCRIPT_PATH" "$priv_dir" "$uid" "$gid" "$TARGET_VOL" "$INCLUDE_TARGET_UNIFIED_LOG" "$TARGET_LOG_WINDOW" <<'APPLESCRIPT' >/dev/null 2>&1
 on run argv
     set scriptPath to item 1 of argv
     set privDir to item 2 of argv
     set uidStr to item 3 of argv
     set gidStr to item 4 of argv
     set targetVol to item 5 of argv
-    set cmd to "/bin/zsh " & quoted form of scriptPath & " --privileged-helper " & quoted form of privDir & " " & quoted form of uidStr & " " & quoted form of gidStr & " " & quoted form of targetVol
+    set tLogFlag to item 6 of argv
+    set tLogWin to item 7 of argv
+    set cmd to "/bin/zsh " & quoted form of scriptPath & " --privileged-helper " & quoted form of privDir & " " & quoted form of uidStr & " " & quoted form of gidStr & " " & quoted form of targetVol & " " & quoted form of tLogFlag & " " & quoted form of tLogWin
     do shell script cmd with administrator privileges
 end run
 APPLESCRIPT
@@ -848,7 +874,7 @@ APPLESCRIPT
                 record_section "elevation" "fallback" "authorization canceled or failed"
             fi
         else
-            if /usr/bin/sudo /bin/zsh "$SCRIPT_PATH" --privileged-helper "$priv_dir" "$uid" "$gid" "$TARGET_VOL"; then
+            if /usr/bin/sudo /bin/zsh "$SCRIPT_PATH" --privileged-helper "$priv_dir" "$uid" "$gid" "$TARGET_VOL" "$INCLUDE_TARGET_UNIFIED_LOG" "$TARGET_LOG_WINDOW"; then
                 ELEVATED=1
                 ELEVATION_METHOD="sudo"
                 record_section "elevation" "ok" "sudo"
@@ -1459,6 +1485,11 @@ collect_crash_and_var_logs() {
         /Library/Logs/DiagnosticReports/*.ips(N.om[1,40])
         /Library/Logs/DiagnosticReports/*.crash(N.om[1,25])
         /Library/Logs/DiagnosticReports/*.diag(N.om[1,15])
+        /Library/Logs/DiagnosticReports/*.spin(N.om[1,15])
+        /Library/Logs/DiagnosticReports/*.hang(N.om[1,15])
+        /Library/Logs/DiagnosticReports/Retired/*.panic(N.om[1,10])
+        /Library/Logs/DiagnosticReports/Retired/*.gpuRestart(N.om[1,10])
+        /Library/Logs/DiagnosticReports/Retired/*.hang(N.om[1,10])
         "$REAL_HOME/Library/Logs/DiagnosticReports"/*OpenCore*(N.om[1,15])
         "$REAL_HOME/Library/Logs/DiagnosticReports"/*WindowServer*(N.om[1,10])
         "$REAL_HOME/Library/Logs/DiagnosticReports"/*.ips(N.om[1,20])
@@ -1485,7 +1516,7 @@ collect_crash_and_var_logs() {
     fi
 
     local lf
-    for lf in /private/var/log/install.log /private/var/log/system.log /private/var/log/wifi.log /private/var/log/fsck_apfs.log /private/var/log/fsck_hfs.log; do
+    for lf in /private/var/log/install.log /private/var/log/system.log /private/var/log/wifi.log /private/var/log/fsck_apfs.log /private/var/log/fsck_hfs.log /private/var/log/displaypolicyd.log; do
         [[ -f "$lf" && -r "$lf" ]] || continue
         base="${lf:t}"
         [[ -n "${seen_var[$base]:-}" ]] && continue
@@ -1599,7 +1630,11 @@ collect_offline_target() {
     fi
 
     log_msg "Collecting diagnostics from offline target volume: $TARGET_VOL"
-    /bin/mkdir -p "$STAGE_DIR/offline_target/oclp_logs" "$STAGE_DIR/offline_target/diagnostic_reports" "$STAGE_DIR/offline_target/var_log"
+    /bin/mkdir -p \
+        "$STAGE_DIR/offline_target/oclp_logs" \
+        "$STAGE_DIR/offline_target/diagnostic_reports" \
+        "$STAGE_DIR/offline_target/var_log" \
+        "$STAGE_DIR/offline_target/unified_logs"
 
     local sys_root="$TARGET_VOL"
     local data_root="$TARGET_VOL"
@@ -1627,11 +1662,31 @@ collect_offline_target() {
             print -r -- "Not found"
         fi
         print -r -- ""
+        print -r -- "=== Setup Assistant Status (.AppleSetupDone) ==="
+        if [[ -f "$data_root/private/var/db/.AppleSetupDone" ]]; then
+            print -r -- "Present (Setup Assistant completed)"
+        else
+            print -r -- "MISSING (Setup Assistant / Hello screen has not completed)"
+        fi
+        print -r -- ""
+        print -r -- "=== Target APFS Snapshots ==="
+        /usr/sbin/diskutil apfs listSnapshots "$sys_root" 2>&1 || true
+        print -r -- ""
+        print -r -- "=== Target Volume Info ==="
+        /usr/sbin/diskutil info "$sys_root" 2>&1 || true
+        if [[ "$data_root" != "$sys_root" ]]; then
+            print -r -- ""
+            /usr/sbin/diskutil info "$data_root" 2>&1 || true
+        fi
+        print -r -- ""
         print -r -- "=== Target /Library/Extensions ==="
         /bin/ls -la "$data_root/Library/Extensions" 2>&1 || true
         print -r -- ""
         print -r -- "=== Target /Library/Developer/KDKs ==="
         /bin/ls -la "$data_root/Library/Developer/KDKs" 2>&1 || true
+        print -r -- ""
+        print -r -- "=== Target /Library/Application Support/Dortania ==="
+        /bin/ls -la "$data_root/Library/Application Support/Dortania" 2>&1 || true
     } | sanitize_text > "$STAGE_DIR/offline_target/target_info.txt"
 
     if [[ -f "$sys_root/System/Library/CoreServices/OpenCore-Legacy-Patcher.plist" ]]; then
@@ -1668,6 +1723,12 @@ collect_offline_target() {
             "$data_root"/Library/Logs/DiagnosticReports/*.gpuRestart(N.om[1,15])
             "$data_root"/Library/Logs/DiagnosticReports/*.ips(N.om[1,30])
             "$data_root"/Library/Logs/DiagnosticReports/*.crash(N.om[1,20])
+            "$data_root"/Library/Logs/DiagnosticReports/*.diag(N.om[1,15])
+            "$data_root"/Library/Logs/DiagnosticReports/*.spin(N.om[1,15])
+            "$data_root"/Library/Logs/DiagnosticReports/*.hang(N.om[1,15])
+            "$data_root"/Library/Logs/DiagnosticReports/Retired/*.panic(N.om[1,10])
+            "$data_root"/Library/Logs/DiagnosticReports/Retired/*.gpuRestart(N.om[1,10])
+            "$data_root"/Library/Logs/DiagnosticReports/Retired/*.hang(N.om[1,10])
         )
         for f in "${target_diags[@]}"; do
             [[ -f "$f" && -r "$f" ]] || continue
@@ -1683,15 +1744,86 @@ collect_offline_target() {
         done
     fi
     if [[ $off_vars -eq 0 ]]; then
-        for f in "$data_root"/private/var/log/install.log "$data_root"/private/var/log/system.log "$data_root"/private/var/log/wifi.log "$data_root"/private/var/log/fsck_apfs.log; do
+        for f in "$data_root"/private/var/log/install.log "$data_root"/private/var/log/system.log "$data_root"/private/var/log/wifi.log "$data_root"/private/var/log/fsck_apfs.log "$data_root"/private/var/log/displaypolicyd.log "$data_root"/private/var/log/CDIS.custom; do
             [[ -f "$f" && -r "$f" ]] || continue
             /usr/bin/tail -n 25000 "$f" 2>/dev/null | sanitize_text > "$STAGE_DIR/offline_target/var_log/${f:t}"
             ((off_vars++))
         done
     fi
 
+    local t_kern_bytes=0 t_full_bytes=0
+    if [[ $INCLUDE_TARGET_UNIFIED_LOG -eq 1 && -d "$data_root/private/var/db/diagnostics" ]]; then
+        local t_kern="$STAGE_DIR/offline_target/unified_logs/target_boot_kernel.log"
+        local t_full="$STAGE_DIR/offline_target/unified_logs/target_boot_full.log"
+        local t_slice="$STAGE_DIR/offline_target/unified_logs/target_setup_graphics_hid.log"
+        local raw_kern="$WORK_DIR/privileged/offline_unified/target_boot_kernel.raw"
+        local raw_full="$WORK_DIR/privileged/offline_unified/target_boot_full.raw"
+
+        if [[ -s "$raw_kern" ]]; then
+            log_msg "Collecting offline target unified logs [1/3]: sanitizing privileged kernel log..."
+            sanitize_text < "$raw_kern" > "$t_kern" || true
+        elif [[ -x "/usr/bin/log" ]]; then
+            log_msg "Collecting offline target unified logs [1/3]: kernel (--last $TARGET_LOG_WINDOW)..."
+            /usr/bin/log show --directory "$data_root/private/var/db/diagnostics" --last "$TARGET_LOG_WINDOW" \
+                --predicate 'process == "kernel"' --style compact --color none \
+                2>&1 | sanitize_text > "$t_kern" || true
+        fi
+
+        if [[ -s "$raw_full" ]]; then
+            log_msg "Collecting offline target unified logs [2/3]: sanitizing privileged full target boot log..."
+            sanitize_text < "$raw_full" > "$t_full" || true
+        elif [[ -x "/usr/bin/log" ]]; then
+            log_msg "Collecting offline target unified logs [2/3]: full target boot (--last $TARGET_LOG_WINDOW)..."
+            /usr/bin/log show --directory "$data_root/private/var/db/diagnostics" --last "$TARGET_LOG_WINDOW" \
+                --style compact --color none \
+                2>&1 | sanitize_text > "$t_full" || true
+        fi
+
+        : > "$t_slice"
+        if [[ -s "$t_kern" || -s "$t_full" ]]; then
+            log_msg "Collecting offline target unified logs [3/3]: slicing Setup Assistant / GPU / HID / AMFI..."
+            LC_ALL=C /usr/bin/awk '
+            {
+                low = tolower($0)
+                if (index(low, "setup assistant") > 0 || index(low, "mbuseragent") > 0 ||
+                    index(low, "windowserver[") > 0 || index(low, "skylight") > 0 ||
+                    index(low, "metal") > 0 || index(low, "gpu") > 0 ||
+                    index(low, "radeon") > 0 || index(low, "nvda") > 0 ||
+                    index(low, "intelframebuffer") > 0 || index(low, "agdc") > 0 ||
+                    index(low, "hid") > 0 || index(low, "usb") > 0 ||
+                    index(low, "io80211") > 0 || index(low, "amfi") > 0 ||
+                    index(low, "applekeystore") > 0 || index(low, "applesep") > 0 ||
+                    index(low, "bridge") > 0 || index(low, "lilu") > 0 ||
+                    index(low, "opencore") > 0 || index(low, "panic") > 0 ||
+                    index(low, "watchdog") > 0) {
+                    print $0
+                }
+            }' "$t_kern" "$t_full" > "$t_slice" 2>/dev/null || true
+        fi
+
+        local t_kern_lines=0 t_full_lines=0
+        [[ -f "$t_kern" ]] && t_kern_lines="$(/usr/bin/wc -l < "$t_kern" 2>/dev/null | /usr/bin/tr -d ' ')"
+        [[ -f "$t_full" ]] && t_full_lines="$(/usr/bin/wc -l < "$t_full" 2>/dev/null | /usr/bin/tr -d ' ')"
+        if [[ "${t_kern_lines:-0}" -le 2 && "${t_full_lines:-0}" -le 2 ]]; then
+            log_warn "Offline target unified log datastore could not be decoded by /usr/bin/log in this environment; see offline_target/unified_logs/RECOVERY_FALLBACK.txt"
+            {
+                print -r -- "This environment could not decode the target volume's tracev3 datastore directly via /usr/bin/log."
+                print -r -- "(Older macOS Recovery images may lack /usr/bin/log or cannot read newer macOS tracev3 formats.)"
+                print -r -- ""
+                print -r -- "To capture the raw unified log datastore onto a USB drive and decode it on a working Mac:"
+                print -r -- "  mkdir -p /Volumes/MyUSB/raw_db"
+                print -r -- "  cp -R \"$data_root/private/var/db/diagnostics\" \"$data_root/private/var/db/uuidtext\" /Volumes/MyUSB/raw_db/"
+                print -r -- ""
+                print -r -- "Then on a working Mac running the same or newer macOS version:"
+                print -r -- "  /usr/bin/log show --directory /Volumes/MyUSB/raw_db/diagnostics --last boot --style compact --color none > target_boot_full.log"
+            } | sanitize_text > "$STAGE_DIR/offline_target/unified_logs/RECOVERY_FALLBACK.txt"
+        fi
+        [[ -f "$t_kern" ]] && t_kern_bytes="$(/usr/bin/stat -f%z "$t_kern" 2>/dev/null || echo 0)"
+        [[ -f "$t_full" ]] && t_full_bytes="$(/usr/bin/stat -f%z "$t_full" 2>/dev/null || echo 0)"
+    fi
+
     OFFLINE_CAPTURED=1
-    record_section "offline_target" "ok" "oclp_logs=$off_logs diag=$off_diags var_log=$off_vars"
+    record_section "offline_target" "ok" "oclp_logs=$off_logs diag=$off_diags var_log=$off_vars kernel_log=${t_kern_bytes}B full_log=${t_full_bytes}B"
 }
 
 collect_optional_sysdiagnose() {
@@ -1770,6 +1902,7 @@ generate_summary_and_manifest() {
         print -r -- "- Sanitized EFI configs ($EFI_COUNT) & OpenCore/Lilu logs ($OC_LOG_COUNT): \`efi/\`"
         print -r -- "- Kernel panics & crash reports ($PANIC_COUNT), /var/log ($VAR_LOG_COUNT): \`logs/\`"
         print -r -- "- Unified logs (filtered + full plain text): \`logs/unified_filtered/\`, \`logs/unified_full/\`"
+        [[ $OFFLINE_CAPTURED -eq 1 ]] && print -r -- "- Offline target volume diagnostics & unified logs: \`offline_target/\`, \`offline_target/unified_logs/\`"
         print -r -- "- Screenshots ($SCREENSHOT_COUNT captured, $ATTACHED_COUNT attached): \`screenshots/\`"
         print -r -- ""
         print -r -- "## Automatic Privacy Redaction"
@@ -1870,6 +2003,52 @@ generate_summary_and_manifest() {
     } > "$STAGE_DIR/manifest.json"
 }
 
+package_large_log_file() {
+    local log_path="$1"
+    local rel_dir="$2"
+    local part_prefix="$3"
+    local part_label="$4"
+    local max_bytes="$5"
+
+    [[ -s "$log_path" ]] || return 0
+
+    local log_zip="$OUT_DIR/${BUNDLE_NAME}-${part_prefix}-${part_label}.zip"
+    /bin/rm -f "$log_zip"
+    (cd "$WORK_DIR" && /usr/bin/zip -rq "$log_zip" "${BUNDLE_NAME}/SUMMARY.md" "${BUNDLE_NAME}/manifest.json" "${BUNDLE_NAME}/${rel_dir}/${log_path:t}")
+
+    local log_zip_size
+    log_zip_size="$(/usr/bin/stat -f%z "$log_zip" 2>/dev/null || echo 0)"
+    if [[ $log_zip_size -le $max_bytes ]]; then
+        OUTPUT_ARCHIVES+=("$log_zip")
+        return 0
+    fi
+
+    /bin/rm -f "$log_zip"
+    local chunk_dir="$WORK_DIR/log_chunks_${part_prefix}"
+    /bin/mkdir -p "$chunk_dir"
+    local raw_size target_mb chunk_mb
+    raw_size="$(/usr/bin/stat -f%z "$log_path" 2>/dev/null || echo 1)"
+    target_mb=$(( SPLIT_MB * 80 / 100 ))
+    [[ $target_mb -lt 1 ]] && target_mb=1
+    chunk_mb=$(( (raw_size * target_mb) / (log_zip_size + 1) ))
+    [[ $chunk_mb -lt 1 ]] && chunk_mb=1
+    /usr/bin/split -b "${chunk_mb}m" "$log_path" "$chunk_dir/${log_path:t:r}_part_"
+
+    local part_idx=0 cf part_stage part_zip
+    for cf in "$chunk_dir"/${log_path:t:r}_part_*; do
+        [[ -f "$cf" ]] || continue
+        ((part_idx++))
+        part_stage="$WORK_DIR/chunk_stage_${part_prefix}_${part_idx}/${BUNDLE_NAME}"
+        /bin/mkdir -p "$part_stage/${rel_dir}"
+        /bin/cp "$STAGE_DIR/SUMMARY.md" "$STAGE_DIR/manifest.json" "$part_stage/"
+        /bin/mv "$cf" "$part_stage/${rel_dir}/${log_path:t:r}_part${part_idx}.log"
+        part_zip="$OUT_DIR/${BUNDLE_NAME}-${part_prefix}-${part_idx}-${part_label}.zip"
+        /bin/rm -f "$part_zip"
+        (cd "$WORK_DIR/chunk_stage_${part_prefix}_${part_idx}" && /usr/bin/zip -rq "$part_zip" "$BUNDLE_NAME")
+        OUTPUT_ARCHIVES+=("$part_zip")
+    done
+}
+
 package_archives() {
     log_msg "Packaging diagnostic archive..."
     local single_zip="$OUT_DIR/${BUNDLE_NAME}.zip"
@@ -1897,13 +2076,18 @@ package_archives() {
 
     local core_zip="$OUT_DIR/${BUNDLE_NAME}-part1-core.zip"
     /bin/rm -f "$core_zip"
-    (cd "$WORK_DIR" && /usr/bin/zip -rq "$core_zip" "$BUNDLE_NAME" -x "${BUNDLE_NAME}/logs/unified_full/*")
+    (cd "$WORK_DIR" && /usr/bin/zip -rq "$core_zip" "$BUNDLE_NAME" \
+        -x "${BUNDLE_NAME}/logs/unified_full/*" \
+        -x "${BUNDLE_NAME}/offline_target/unified_logs/target_boot_full.log")
 
     local core_size
     core_size="$(/usr/bin/stat -f%z "$core_zip" 2>/dev/null || echo 0)"
     if [[ $core_size -gt $max_bytes && -d "$STAGE_DIR/screenshots" ]]; then
         /bin/rm -f "$core_zip"
-        (cd "$WORK_DIR" && /usr/bin/zip -rq "$core_zip" "$BUNDLE_NAME" -x "${BUNDLE_NAME}/logs/unified_full/*" -x "${BUNDLE_NAME}/screenshots/*")
+        (cd "$WORK_DIR" && /usr/bin/zip -rq "$core_zip" "$BUNDLE_NAME" \
+            -x "${BUNDLE_NAME}/logs/unified_full/*" \
+            -x "${BUNDLE_NAME}/offline_target/unified_logs/target_boot_full.log" \
+            -x "${BUNDLE_NAME}/screenshots/*")
         OUTPUT_ARCHIVES+=("$core_zip")
         local shot_zip="$OUT_DIR/${BUNDLE_NAME}-part3-screenshots.zip"
         /bin/rm -f "$shot_zip"
@@ -1913,50 +2097,26 @@ package_archives() {
         OUTPUT_ARCHIVES+=("$core_zip")
     fi
 
-    local full_log="$STAGE_DIR/logs/unified_full/unified_boot_full.log"
-    if [[ -s "$full_log" ]]; then
-        local log_zip="$OUT_DIR/${BUNDLE_NAME}-part2-unified-log.zip"
-        /bin/rm -f "$log_zip"
-        (cd "$WORK_DIR" && /usr/bin/zip -rq "$log_zip" "${BUNDLE_NAME}/SUMMARY.md" "${BUNDLE_NAME}/manifest.json" "${BUNDLE_NAME}/logs/unified_full")
-        local log_zip_size
-        log_zip_size="$(/usr/bin/stat -f%z "$log_zip" 2>/dev/null || echo 0)"
+    package_large_log_file \
+        "$STAGE_DIR/logs/unified_full/unified_boot_full.log" \
+        "logs/unified_full" \
+        "part2" \
+        "unified-log" \
+        "$max_bytes"
 
-        if [[ $log_zip_size -le $max_bytes ]]; then
-            OUTPUT_ARCHIVES+=("$log_zip")
-        else
-            /bin/rm -f "$log_zip"
-            local chunk_dir="$WORK_DIR/log_chunks"
-            /bin/mkdir -p "$chunk_dir"
-            local raw_size target_mb chunk_mb
-            raw_size="$(/usr/bin/stat -f%z "$full_log" 2>/dev/null || echo 1)"
-            target_mb=$(( SPLIT_MB * 80 / 100 ))
-            [[ $target_mb -lt 1 ]] && target_mb=1
-            chunk_mb=$(( (raw_size * target_mb) / (log_zip_size + 1) ))
-            [[ $chunk_mb -lt 1 ]] && chunk_mb=1
-            /usr/bin/split -b "${chunk_mb}m" "$full_log" "$chunk_dir/unified_boot_part_"
-
-            local part_idx=0 cf part_stage part_zip
-            for cf in "$chunk_dir"/unified_boot_part_*; do
-                [[ -f "$cf" ]] || continue
-                ((part_idx++))
-                part_stage="$WORK_DIR/chunk_stage_${part_idx}/${BUNDLE_NAME}"
-                /bin/mkdir -p "$part_stage/logs/unified_full"
-                /bin/cp "$STAGE_DIR/SUMMARY.md" "$STAGE_DIR/manifest.json" "$part_stage/"
-                /bin/mv "$cf" "$part_stage/logs/unified_full/unified_boot_full_part${part_idx}.log"
-                part_zip="$OUT_DIR/${BUNDLE_NAME}-part2-${part_idx}-unified-log.zip"
-                /bin/rm -f "$part_zip"
-                (cd "$WORK_DIR/chunk_stage_${part_idx}" && /usr/bin/zip -rq "$part_zip" "$BUNDLE_NAME")
-                OUTPUT_ARCHIVES+=("$part_zip")
-            done
-        fi
-    fi
+    package_large_log_file \
+        "$STAGE_DIR/offline_target/unified_logs/target_boot_full.log" \
+        "offline_target/unified_logs" \
+        "part2-target" \
+        "target-unified-log" \
+        "$max_bytes"
 }
 
 main() {
     while [[ $# -gt 0 ]]; do
         case "$1" in
             --privileged-helper)
-                run_privileged_helper "${2:-}" "${3:-}" "${4:-}" "${5:-}"
+                run_privileged_helper "${2:-}" "${3:-}" "${4:-}" "${5:-}" "${6:-1}" "${7:-boot}"
                 exit 0
                 ;;
             --out)
@@ -2005,6 +2165,14 @@ main() {
                 ;;
             --no-unified-log)
                 INCLUDE_UNIFIED_LOG=0
+                shift
+                ;;
+            --target-log-window)
+                TARGET_LOG_WINDOW="${2:-boot}"
+                shift 2
+                ;;
+            --no-target-unified-log)
+                INCLUDE_TARGET_UNIFIED_LOG=0
                 shift
                 ;;
             --sysdiagnose)
