@@ -634,7 +634,13 @@ class PatchSysVolume:
                         target_data_mount=self.mount_location_data if self.is_offline_target else None,
                     )
 
-        if any(x in required_patches for x in ["AMD Legacy GCN", "AMD Legacy Polaris", "AMD Legacy Vega"]):
+        polaris_metal_patched = (
+            "AMD Polaris" in required_patches
+            and "AMDMTLBronzeDriver.bundle" in required_patches["AMD Polaris"]
+            .get(PatchType.OVERWRITE_SYSTEM_VOLUME, {})
+            .get("/System/Library/Extensions", {})
+        )
+        if any(x in required_patches for x in ["AMD Legacy GCN", "AMD Vega", "AMD Navi"]) or polaris_metal_patched:
             helpers.disable_window_server_caching(
                 target_data_mount=self.mount_location_data if self.is_offline_target else None,
                 detected_os=self._target_os,
@@ -785,6 +791,24 @@ class PatchSysVolume:
         # Fix Broadwell IGC HalfPromotion and Gen8 i16 texture coordinate handling in 12.5 libigc.dylib
         if "Intel Broadwell" in required_patches:
             sys_patch_helpers.SysPatchHelpers(self.constants).bdw_igc_patch(source_files_path)
+
+        # Fix 12.5-25 AMD Vega/Navi IOConnectCallMethod selectors for 12.5-23.4 kexts
+        if self._target_os >= os_data.os_data.tahoe and ("AMD Vega" in required_patches or "AMD Navi" in required_patches):
+            sys_patch_helpers.SysPatchHelpers(self.constants).amd_tahoe_selector_patch(
+                source_files_path,
+                patch_vega="AMD Vega" in required_patches,
+                patch_navi="AMD Navi" in required_patches,
+            )
+
+        # Fix missed Monterey IOSurface::getPixelFormat() offset (0xa4 -> 0x80) in 12.5-23.4 AMDRadeonX5000.kext
+        if (
+            "AMD Vega" in required_patches
+            and required_patches["AMD Vega"]
+            .get(PatchType.OVERWRITE_SYSTEM_VOLUME, {})
+            .get("/System/Library/Extensions", {})
+            .get("AMDRadeonX5000.kext") == "12.5-23.4"
+        ):
+            sys_patch_helpers.SysPatchHelpers(self.constants).amd_vega_iosurface_patch(source_files_path)
 
         # Ensure KDK is properly installed
         self._merge_kdk_with_root(save_hid_cs=True if "Legacy USB 1.1" in required_patches else False)

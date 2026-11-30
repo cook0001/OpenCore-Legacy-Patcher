@@ -79,7 +79,7 @@ class AMDVega(BaseHardware):
                     "/System/Library/Extensions": {
                         "AMDRadeonX5000.kext":            self._resolve_monterey_framebuffers(),
 
-                        "AMDRadeonVADriver2.bundle":      "12.5-25" if self._xnu_major >= os_data.tahoe else "12.5",
+                        "AMDRadeonVADriver2.bundle":      "12.5",
                         "AMDRadeonX5000GLDriver.bundle":  "12.5-25" if self._xnu_major >= os_data.tahoe else "12.5",
                         "AMDRadeonX5000MTLDriver.bundle": "12.5-25" if self._xnu_major >= os_data.tahoe else "12.5" if self._xnu_major < os_data.sequoia else "12.5-24",
                         "AMDRadeonX5000Shared.bundle":    "12.5",

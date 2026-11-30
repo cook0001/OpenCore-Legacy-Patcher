@@ -141,7 +141,7 @@ class SysPatchHelpers:
 
 
     @staticmethod
-    def _adhoc_resign_macho(data: bytearray, identifier: str) -> None:
+    def _adhoc_resign_macho(data: bytearray, identifier: str, bundle_root: Optional[Path] = None) -> None:
         """
         Rebuilds an embedded Mach-O 64-bit LC_CODE_SIGNATURE in place with an
         ad-hoc SHA-256 CodeDirectory, avoiding external codesign_allocate / CLT
@@ -175,6 +175,20 @@ class SysPatchHelpers:
         if dataoff == 0 or datasize == 0 or dataoff + datasize > len(data):
             raise Exception("Failed to locate LC_CODE_SIGNATURE in Mach-O binary")
 
+        special_hashes = b""
+        n_special_slots = 0
+        if bundle_root is not None:
+            info_plist = bundle_root / "Contents/Info.plist"
+            code_resources = bundle_root / "Contents/_CodeSignature/CodeResources"
+            if info_plist.is_file() and code_resources.is_file():
+                # Special slots precede slot 0 in order -3 (CodeResources), -2 (Requirements), -1 (Info.plist)
+                special_hashes = (
+                    hashlib.sha256(code_resources.read_bytes()).digest()
+                    + bytes(32)
+                    + hashlib.sha256(info_plist.read_bytes()).digest()
+                )
+                n_special_slots = 3
+
         exec_seg_flags = 0x1 if filetype == 0x2 else 0x0  # CS_EXECSEG_MAIN_BINARY for MH_EXECUTE
 
         page_size = 4096
@@ -182,7 +196,7 @@ class SysPatchHelpers:
         n_code_slots = (dataoff + page_size - 1) // page_size
         cd_fmt = ">9I4B4I4Q"
         cd_header_size = struct.calcsize(cd_fmt)
-        hash_offset = cd_header_size + len(ident_bytes)
+        hash_offset = cd_header_size + len(ident_bytes) + len(special_hashes)
         cd_length = hash_offset + n_code_slots * 32
         sb_header_size = 20  # CS_SuperBlob (12B) + 1 CS_BlobIndex (8B)
         sb_length = sb_header_size + cd_length
@@ -192,21 +206,21 @@ class SysPatchHelpers:
 
         cd_header = struct.pack(
             cd_fmt,
-            0xFADE0C02,      # CSMAGIC_CODEDIRECTORY
+            0xFADE0C02,       # CSMAGIC_CODEDIRECTORY
             cd_length,
-            0x20400,         # version
-            0x2,             # CS_ADHOC
+            0x20400,          # version
+            0x2,              # CS_ADHOC
             hash_offset,
-            cd_header_size,  # identOffset
-            0,               # nSpecialSlots
+            cd_header_size,   # identOffset
+            n_special_slots,  # nSpecialSlots
             n_code_slots,
-            dataoff,         # codeLimit
-            32,              # hashSize (SHA-256)
-            2,               # kSecCodeSignatureHashSHA256
-            0,               # platform
-            12,              # pageSize (log2(4096))
-            0, 0, 0, 0,      # spare2, scatterOffset, teamOffset, spare3
-            0,               # codeLimit64
+            dataoff,          # codeLimit
+            32,               # hashSize (SHA-256)
+            2,                # kSecCodeSignatureHashSHA256
+            0,                # platform
+            12,               # pageSize (log2(4096))
+            0, 0, 0, 0,       # spare2, scatterOffset, teamOffset, spare3
+            0,                # codeLimit64
             exec_seg_base,
             exec_seg_limit,
             exec_seg_flags,
@@ -222,6 +236,7 @@ class SysPatchHelpers:
             struct.pack(">IIIII", 0xFADE0CC0, sb_length, 1, 0, sb_header_size),
             cd_header,
             ident_bytes,
+            special_hashes,
             hashes,
         ])
         data[dataoff:dataoff + datasize] = superblob.ljust(datasize, b"\x00")
@@ -328,6 +343,158 @@ class SysPatchHelpers:
         if modified:
             self._adhoc_resign_macho(data, "com.apple.libigc")
             path.write_bytes(data)
+
+
+    def amd_tahoe_selector_patch(
+        self,
+        source_files_path: Union[str, Path],
+        patch_vega: bool = True,
+        patch_navi: bool = True,
+    ) -> None:
+        """
+        Restore Monterey 12.5 IOConnectCallMethod selectors in 12.5-25 AMD Vega and Navi
+        userspace drivers so they match 12.5-23.4 AMDRadeonX5000/X6000.kext (where
+        ForceLegacyMode remains at 0x102, getIOSurfaceInfo is 0x103, and
+        RsrcAndXorByteFlag is 0x106).
+        """
+        sel_0x102 = bytes.fromhex("be02010000")
+        sel_0x103 = bytes.fromhex("be03010000")
+        sel_0x105 = bytes.fromhex("be05010000")
+        sel_0x106 = bytes.fromhex("be06010000")
+
+        targets = (
+            (
+                patch_vega,
+                "12.5-25/System/Library/Extensions/AMDRadeonX5000MTLDriver.bundle/Contents/MacOS/AMDRadeonX5000MTLDriver",
+                "com.apple.AMDRadeonX5000MTLDriver",
+                (
+                    (
+                        "GFX9AMD_MtlTexture::initIOSurfaceWithDevice",
+                        bytes.fromhex("459048894424100f57c00f11042489df"),
+                        sel_0x102,
+                        sel_0x103,
+                        bytes.fromhex("b9010000004531c04531c9e893f526"),
+                    ),
+                    (
+                        "amdMtl_HWL_CompressionMgr_AcquireCondFlag",
+                        bytes.fromhex("100f57c00f11042441b90c00000089c7"),
+                        sel_0x105,
+                        sel_0x106,
+                        bytes.fromhex("31d231c9e884de2c00498b45006641"),
+                    ),
+                ),
+            ),
+            (
+                patch_vega,
+                "12.5-25/System/Library/Extensions/AMDRadeonX5000GLDriver.bundle/Contents/MacOS/AMDRadeonX5000GLDriver",
+                "com.apple.AMDRadeonX5000GLDriver",
+                (
+                    (
+                        "_glrAMD_GFX9_LoadSysTextureIOSurface",
+                        bytes.fromhex("24184c896424100f57c00f11042489c7"),
+                        sel_0x102,
+                        sel_0x103,
+                        bytes.fromhex("4c89eab9010000004531c04531c9e8"),
+                    ),
+                ),
+            ),
+            (
+                patch_navi,
+                "12.5-25/System/Library/Extensions/AMDRadeonX6000MTLDriver.bundle/Contents/MacOS/AMDRadeonX6000MTLDriver",
+                "com.apple.AMDRadeonX6000MTLDriver",
+                (
+                    (
+                        "GFXAAMD_MtlTexture::initIOSurfaceWithDevice",
+                        bytes.fromhex("459048894424100f57c00f11042489df"),
+                        sel_0x102,
+                        sel_0x103,
+                        bytes.fromhex("b9010000004531c04531c9e86d8926"),
+                    ),
+                    (
+                        "amdMtl_HWL_CompressionMgr_AcquireCondFlag",
+                        bytes.fromhex("100f57c00f11042441b90c00000089c7"),
+                        sel_0x105,
+                        sel_0x106,
+                        bytes.fromhex("31d231c9e8ac743a00498b45006641"),
+                    ),
+                ),
+            ),
+            (
+                patch_navi,
+                "12.5-25/System/Library/Extensions/AMDRadeonX6000GLDriver.bundle/Contents/MacOS/AMDRadeonX6000GLDriver",
+                "com.apple.AMDRadeonX6000GLDriver",
+                (
+                    (
+                        "_glrAMD_GFX10_LoadSysTextureIOSurface",
+                        bytes.fromhex("24184c896424100f57c00f11042489c7"),
+                        sel_0x102,
+                        sel_0x103,
+                        bytes.fromhex("4c89eab9010000004531c04531c9e8"),
+                    ),
+                ),
+            ),
+        )
+
+        root = Path(source_files_path)
+        for enabled, rel_path, identifier, sites in targets:
+            if not enabled:
+                continue
+            path = root / rel_path
+            if not path.exists():
+                logging.info(f"Error: Could not find {path}")
+                raise Exception(f"Failed to find {path.name}, cannot patch!!!")
+
+            data = bytearray(path.read_bytes())
+            modified = False
+            for site_name, prefix, broken, fixed, suffix in sites:
+                orig = prefix + broken + suffix
+                patched = prefix + fixed + suffix
+                if patched in data:
+                    logging.info(f"- {path.name} {site_name} selector patch already applied")
+                else:
+                    match_count = data.count(orig)
+                    if match_count != 1:
+                        raise Exception(f"Unexpected {site_name} signature count ({match_count}) in {path}")
+                    logging.info(f"- Patching {path.name} {site_name} selector for 12.5-23.4 kext compatibility")
+                    offset = data.find(orig)
+                    data[offset:offset + len(orig)] = patched
+                    modified = True
+
+            if modified:
+                self._adhoc_resign_macho(data, identifier, bundle_root=path.parents[2])
+                path.write_bytes(data)
+
+
+    def amd_vega_iosurface_patch(self, source_files_path: Union[str, Path]) -> None:
+        """
+        Fix the missed Monterey IOSurface::getPixelFormat() offset (0xa4 -> 0x80)
+        in 12.5-23.4 AMDRadeonX5000.kext AMDRadeonX5000_AMDGFX9Resource::initIOSurfacePlane
+        for macOS 14.4+ IOSurface layout compatibility.
+        """
+        path = Path(source_files_path) / "12.5-23.4/System/Library/Extensions/AMDRadeonX5000.kext/Contents/MacOS/AMDRadeonX5000"
+        if not path.exists():
+            logging.info(f"Error: Could not find {path}")
+            raise Exception(f"Failed to find {path.name}, cannot patch!!!")
+
+        data = bytearray(path.read_bytes())
+        prefix = bytes.fromhex("0000027522498b86e0000000488b4010")
+        suffix = bytes.fromhex("750b498186c8000000000400005b415e")
+        orig = prefix + bytes.fromhex("81b8a400000076303234") + suffix
+        patched = prefix + bytes.fromhex("81b88000000076303234") + suffix
+
+        if patched in data:
+            logging.info("- AMDRadeonX5000 initIOSurfacePlane IOSurface offset patch already applied")
+            return
+
+        match_count = data.count(orig)
+        if match_count != 1:
+            raise Exception(f"Unexpected AMDRadeonX5000 initIOSurfacePlane signature count ({match_count}) in {path}")
+
+        logging.info("- Patching 12.5-23.4 AMDRadeonX5000 initIOSurfacePlane IOSurface offset for 14.4+ compatibility")
+        offset = data.find(orig)
+        data[offset:offset + len(orig)] = patched
+        self._adhoc_resign_macho(data, "com.apple.kext.AMDRadeonX5000", bundle_root=path.parents[2])
+        path.write_bytes(data)
 
 
     def generate_patchset_plist(

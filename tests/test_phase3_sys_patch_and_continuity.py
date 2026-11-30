@@ -1031,5 +1031,336 @@ class BroadwellGraphicsCacheAndSigningTests(unittest.TestCase):
                 helpers.bdw_igc_patch(src_root)
 
 
+class AmdTahoeSelectorPatchTests(unittest.TestCase):
+    _VEGA_MTL_IOSURF_ORIG = bytes.fromhex("459048894424100f57c00f11042489dfbe02010000b9010000004531c04531c9e893f526")
+    _VEGA_MTL_ACQ_ORIG = bytes.fromhex("100f57c00f11042441b90c00000089c7be0501000031d231c9e884de2c00498b45006641")
+    _VEGA_GL_IOSURF_ORIG = bytes.fromhex("24184c896424100f57c00f11042489c7be020100004c89eab9010000004531c04531c9e8")
+    _NAVI_MTL_IOSURF_ORIG = bytes.fromhex("459048894424100f57c00f11042489dfbe02010000b9010000004531c04531c9e86d8926")
+    _NAVI_MTL_ACQ_ORIG = bytes.fromhex("100f57c00f11042441b90c00000089c7be0501000031d231c9e8ac743a00498b45006641")
+    _NAVI_GL_IOSURF_ORIG = bytes.fromhex("24184c896424100f57c00f11042489c7be020100004c89eab9010000004531c04531c9e8")
+    _VEGA_KEXT_IOSURF_ORIG = bytes.fromhex("0000027522498b86e0000000488b401081b8a400000076303234750b498186c8000000000400005b415e")
+
+    @staticmethod
+    def _write_synthetic_macho(dest: Path, payloads: list[tuple[int, bytes]]) -> None:
+        import struct
+
+        text_filesize = 0x4000
+        cs_dataoff = text_filesize
+        cs_datasize = 0x1000
+        text_seg = struct.pack(
+            "<II16sQQQQIIII",
+            0x19, 72, b"__TEXT".ljust(16, b"\x00"),
+            0, text_filesize, 0, text_filesize, 5, 5, 0, 0,
+        )
+        cs_cmd = struct.pack("<IIII", 0x1D, 16, cs_dataoff, cs_datasize)
+        header = struct.pack("<IIIIIIII", 0xFEEDFACF, 0x01000007, 3, 6, 2, len(text_seg) + len(cs_cmd), 0, 0)
+
+        blob = bytearray(cs_dataoff + cs_datasize)
+        blob[0:len(header)] = header
+        blob[len(header):len(header) + len(text_seg)] = text_seg
+        blob[len(header) + len(text_seg):len(header) + len(text_seg) + len(cs_cmd)] = cs_cmd
+        for off, raw in payloads:
+            blob[off:off + len(raw)] = raw
+
+        dest.parent.mkdir(parents=True, exist_ok=True)
+        dest.write_bytes(blob)
+
+    def _build_synthetic_amd_tree(self, src_root: Path) -> dict[str, Path]:
+        files = {
+            "vega_mtl": (
+                src_root / "12.5-25/System/Library/Extensions/AMDRadeonX5000MTLDriver.bundle/Contents/MacOS/AMDRadeonX5000MTLDriver",
+                [(0x1000, self._VEGA_MTL_ACQ_ORIG), (0x2000, self._VEGA_MTL_IOSURF_ORIG)],
+            ),
+            "vega_gl": (
+                src_root / "12.5-25/System/Library/Extensions/AMDRadeonX5000GLDriver.bundle/Contents/MacOS/AMDRadeonX5000GLDriver",
+                [(0x1000, self._VEGA_GL_IOSURF_ORIG)],
+            ),
+            "navi_mtl": (
+                src_root / "12.5-25/System/Library/Extensions/AMDRadeonX6000MTLDriver.bundle/Contents/MacOS/AMDRadeonX6000MTLDriver",
+                [(0x1000, self._NAVI_MTL_ACQ_ORIG), (0x2000, self._NAVI_MTL_IOSURF_ORIG)],
+            ),
+            "navi_gl": (
+                src_root / "12.5-25/System/Library/Extensions/AMDRadeonX6000GLDriver.bundle/Contents/MacOS/AMDRadeonX6000GLDriver",
+                [(0x1000, self._NAVI_GL_IOSURF_ORIG)],
+            ),
+        }
+        for path, payloads in files.values():
+            self._write_synthetic_macho(path, payloads)
+        return {k: v[0] for k, v in files.items()}
+
+    def test_amd_tahoe_selector_patch_gating_resigning_idempotency_and_guards(self):
+        import struct
+
+        with tempfile.TemporaryDirectory() as tmp:
+            src_root = Path(tmp) / "Universal-Binaries"
+            files = self._build_synthetic_amd_tree(src_root)
+            helpers = sys_patch_helpers.SysPatchHelpers(_make_constants_for_host())
+
+            # Vega-only leaves Navi binaries untouched
+            vega_mtl_orig = files["vega_mtl"].read_bytes()
+            navi_mtl_orig = files["navi_mtl"].read_bytes()
+            navi_gl_orig = files["navi_gl"].read_bytes()
+            helpers.amd_tahoe_selector_patch(src_root, patch_vega=True, patch_navi=False)
+
+            vega_mtl_patched = files["vega_mtl"].read_bytes()
+            self.assertNotEqual(vega_mtl_patched, vega_mtl_orig)
+            self.assertEqual(vega_mtl_patched[0x1000 + 16:0x1000 + 21], bytes.fromhex("be06010000"))
+            self.assertEqual(vega_mtl_patched[0x2000 + 16:0x2000 + 21], bytes.fromhex("be03010000"))
+            self.assertEqual(files["vega_gl"].read_bytes()[0x1000 + 16:0x1000 + 21], bytes.fromhex("be03010000"))
+            self.assertEqual(files["navi_mtl"].read_bytes(), navi_mtl_orig)
+            self.assertEqual(files["navi_gl"].read_bytes(), navi_gl_orig)
+
+            # Verify valid ad-hoc CodeDirectory superblob on Vega Metal driver
+            self.assertEqual(struct.unpack_from(">I", vega_mtl_patched, 0x4000)[0], 0xFADE0CC0)
+            cd_off = 0x4000 + struct.unpack_from(">I", vega_mtl_patched, 0x4000 + 16)[0]
+            self.assertEqual(struct.unpack_from(">I", vega_mtl_patched, cd_off)[0], 0xFADE0C02)
+
+            # Full pass patches Navi and leaves Vega unchanged (idempotent)
+            helpers.amd_tahoe_selector_patch(src_root)
+            self.assertEqual(files["vega_mtl"].read_bytes(), vega_mtl_patched)
+            navi_mtl_patched = files["navi_mtl"].read_bytes()
+            self.assertEqual(navi_mtl_patched[0x1000 + 16:0x1000 + 21], bytes.fromhex("be06010000"))
+            self.assertEqual(navi_mtl_patched[0x2000 + 16:0x2000 + 21], bytes.fromhex("be03010000"))
+            self.assertEqual(files["navi_gl"].read_bytes()[0x1000 + 16:0x1000 + 21], bytes.fromhex("be03010000"))
+
+            # Second full pass is a no-op
+            helpers.amd_tahoe_selector_patch(src_root)
+            self.assertEqual(files["navi_mtl"].read_bytes(), navi_mtl_patched)
+
+            # Corrupted signature must raise loudly
+            files["vega_gl"].write_bytes(b"\x00" * 0x5000)
+            with self.assertRaises(Exception):
+                helpers.amd_tahoe_selector_patch(src_root, patch_vega=True, patch_navi=False)
+
+    def test_preflight_invokes_amd_tahoe_selector_patch_only_on_tahoe(self):
+        from opencore_legacy_patcher.sys_patch.patchsets.hardware.graphics import (
+            amd_legacy_gcn,
+            amd_navi,
+            amd_polaris,
+            amd_vega,
+        )
+
+        # All four AMD patchsets use Monterey 12.5 VADriver2 on Tahoe to match 12.5-23.4 kexts
+        c = _make_constants_for_host()
+        c.computer.cpu = types.SimpleNamespace(leafs=["SSE4.2"])
+        for cls in (amd_vega.AMDVega, amd_navi.AMDNavi, amd_polaris.AMDPolaris, amd_legacy_gcn.AMDLegacyGCN):
+            patches = cls(os_data.os_data.tahoe.value, 7, "25G342", c).patches()
+            va_ver = next(
+                v[PatchType.OVERWRITE_SYSTEM_VOLUME]["/System/Library/Extensions"]["AMDRadeonVADriver2.bundle"]
+                for k, v in patches.items()
+                if PatchType.OVERWRITE_SYSTEM_VOLUME in v
+                and "/System/Library/Extensions" in v[PatchType.OVERWRITE_SYSTEM_VOLUME]
+                and "AMDRadeonVADriver2.bundle" in v[PatchType.OVERWRITE_SYSTEM_VOLUME]["/System/Library/Extensions"]
+            )
+            self.assertEqual(va_ver, "12.5", f"{cls.__name__} selected {va_ver} instead of 12.5")
+
+        # Verify _preflight_checks gating on Tahoe vs Sequoia
+        for xnu_major, os_ver, build, patch_name, expected_calls in (
+            (os_data.os_data.tahoe.value, "26.7.3", "25G342", "AMD Vega", [mock.call("/tmp/src", patch_vega=True, patch_navi=False)]),
+            (os_data.os_data.tahoe.value, "26.7.3", "25G342", "AMD Navi", [mock.call("/tmp/src", patch_vega=False, patch_navi=True)]),
+            (os_data.os_data.sequoia.value, "15.0", "24A000", "AMD Vega", []),
+        ):
+            host_c = _make_constants_for_host()
+            host_c.detected_os = xnu_major
+            host_c.detected_os_version = os_ver
+            host_c.detected_os_build = build
+            with (
+                mock.patch("opencore_legacy_patcher.sys_patch.sys_patch.utilities.check_if_root_is_apfs_snapshot", return_value=False),
+                mock.patch("opencore_legacy_patcher.sys_patch.sys_patch.kernelcache.KernelCacheSupport"),
+                mock.patch.object(sys_patch.PatchSysVolume, "_clean_skylight_plugins"),
+                mock.patch.object(sys_patch.PatchSysVolume, "_delete_nonmetal_enforcement"),
+                mock.patch.object(sys_patch.PatchSysVolume, "_delete_nonmetal_defaults"),
+                mock.patch.object(sys_patch.PatchSysVolume, "_merge_kdk_with_root"),
+                mock.patch("opencore_legacy_patcher.sys_patch.sys_patch.sys_patch_helpers.SysPatchHelpers.amd_tahoe_selector_patch") as patch_mock,
+            ):
+                psv = sys_patch.PatchSysVolume(
+                    "MacPro5,1",
+                    host_c,
+                    hardware_details={
+                        HardwarePatchsetSettings.KERNEL_DEBUG_KIT_REQUIRED: False,
+                        HardwarePatchsetSettings.METALLIB_SUPPORT_PKG_REQUIRED: False,
+                    },
+                )
+                psv._preflight_checks({patch_name: {}}, "/tmp/src")
+                self.assertEqual(patch_mock.call_args_list, expected_calls)
+
+    def test_amd_vega_iosurface_patch_resigns_bundle_idempotent_and_guards(self):
+        import hashlib
+        import struct
+
+        with tempfile.TemporaryDirectory() as tmp:
+            src_root = Path(tmp) / "Universal-Binaries"
+            kext_dir = src_root / "12.5-23.4/System/Library/Extensions/AMDRadeonX5000.kext"
+            kext_bin = kext_dir / "Contents/MacOS/AMDRadeonX5000"
+            self._write_synthetic_macho(kext_bin, [(0x1000, self._VEGA_KEXT_IOSURF_ORIG)])
+
+            info_plist = kext_dir / "Contents/Info.plist"
+            info_plist.write_bytes(b"<plist><dict><key>CFBundleIdentifier</key></dict></plist>")
+            code_res = kext_dir / "Contents/_CodeSignature/CodeResources"
+            code_res.parent.mkdir(parents=True, exist_ok=True)
+            code_res.write_bytes(b"<plist><dict><key>rules</key><dict/></dict></plist>")
+
+            helpers = sys_patch_helpers.SysPatchHelpers(_make_constants_for_host())
+            orig_bytes = kext_bin.read_bytes()
+            helpers.amd_vega_iosurface_patch(src_root)
+
+            patched_bytes = kext_bin.read_bytes()
+            self.assertNotEqual(patched_bytes, orig_bytes)
+            # 0xa4 -> 0x80 inside cmpl $0x34323076, 0x80(%rax)
+            self.assertEqual(patched_bytes[0x1000 + 18], 0x80)
+
+            # Verify special slots -3 (CodeResources), -2 (Requirements=0), -1 (Info.plist)
+            cd_off = 0x4000 + struct.unpack_from(">I", patched_bytes, 0x4000 + 16)[0]
+            magic, _, _, _, hash_offset, _, n_special_slots, *_ = struct.unpack_from(">8I", patched_bytes, cd_off)
+            self.assertEqual(magic, 0xFADE0C02)
+            self.assertEqual(n_special_slots, 3)
+            slot_base = cd_off + hash_offset - 3 * 32
+            self.assertEqual(patched_bytes[slot_base:slot_base + 32], hashlib.sha256(code_res.read_bytes()).digest())
+            self.assertEqual(patched_bytes[slot_base + 32:slot_base + 64], bytes(32))
+            self.assertEqual(patched_bytes[slot_base + 64:slot_base + 96], hashlib.sha256(info_plist.read_bytes()).digest())
+
+            # Second invocation is byte-for-byte identical
+            helpers.amd_vega_iosurface_patch(src_root)
+            self.assertEqual(kext_bin.read_bytes(), patched_bytes)
+
+            # Corrupted binary must raise loudly
+            kext_bin.write_bytes(b"\x00" * 0x5000)
+            with self.assertRaises(Exception):
+                helpers.amd_vega_iosurface_patch(src_root)
+
+    def test_preflight_invokes_amd_vega_iosurface_patch_only_for_23_4_kext(self):
+        cases = (
+            (
+                {
+                    "AMD Vega": {
+                        PatchType.OVERWRITE_SYSTEM_VOLUME: {
+                            "/System/Library/Extensions": {"AMDRadeonX5000.kext": "12.5-23.4"},
+                        },
+                    },
+                },
+                True,
+            ),
+            (
+                {
+                    "AMD Vega": {
+                        PatchType.OVERWRITE_SYSTEM_VOLUME: {
+                            "/System/Library/Extensions": {"AMDRadeonX5000.kext": "12.5-23"},
+                        },
+                    },
+                },
+                False,
+            ),
+            (
+                {
+                    "AMD Vega": {
+                        PatchType.OVERWRITE_SYSTEM_VOLUME: {
+                            "/System/Library/Extensions": {"AMDRadeonX5000.kext": "12.5"},
+                        },
+                    },
+                },
+                False,
+            ),
+            (
+                {
+                    "AMD Navi": {
+                        PatchType.OVERWRITE_SYSTEM_VOLUME: {
+                            "/System/Library/Extensions": {"AMDRadeonX6000.kext": "12.5-23.4"},
+                        },
+                    },
+                },
+                False,
+            ),
+        )
+        with tempfile.TemporaryDirectory() as tmp:
+            src_root = Path(tmp) / "Universal-Binaries"
+            for ver in ("12.5-23.4", "12.5-23", "12.5"):
+                (src_root / f"{ver}/System/Library/Extensions/AMDRadeonX5000.kext").mkdir(parents=True, exist_ok=True)
+            (src_root / "12.5-23.4/System/Library/Extensions/AMDRadeonX6000.kext").mkdir(parents=True, exist_ok=True)
+
+            for patchset, expect_called in cases:
+                host_c = _make_constants_for_host()
+                host_c.detected_os = os_data.os_data.sequoia.value
+                host_c.detected_os_version = "15.0"
+                host_c.detected_os_build = "24A000"
+                with (
+                    self.subTest(patchset=list(patchset.keys())[0]),
+                    mock.patch("opencore_legacy_patcher.sys_patch.sys_patch.utilities.check_if_root_is_apfs_snapshot", return_value=False),
+                    mock.patch("opencore_legacy_patcher.sys_patch.sys_patch.kernelcache.KernelCacheSupport"),
+                    mock.patch.object(sys_patch.PatchSysVolume, "_clean_skylight_plugins"),
+                    mock.patch.object(sys_patch.PatchSysVolume, "_delete_nonmetal_enforcement"),
+                    mock.patch.object(sys_patch.PatchSysVolume, "_delete_nonmetal_defaults"),
+                    mock.patch.object(sys_patch.PatchSysVolume, "_merge_kdk_with_root"),
+                    mock.patch("opencore_legacy_patcher.sys_patch.sys_patch.sys_patch_helpers.SysPatchHelpers.amd_vega_iosurface_patch") as vega_mock,
+                ):
+                    psv = sys_patch.PatchSysVolume(
+                        "MacPro5,1",
+                        host_c,
+                        hardware_details={
+                            HardwarePatchsetSettings.KERNEL_DEBUG_KIT_REQUIRED: False,
+                            HardwarePatchsetSettings.METALLIB_SUPPORT_PKG_REQUIRED: False,
+                        },
+                    )
+                    psv._preflight_checks(patchset, str(src_root))
+                    expected_calls = [mock.call(str(src_root))] if expect_called else []
+                    self.assertEqual(vega_mock.call_args_list, expected_calls)
+
+    def test_execute_patchset_window_server_caching_gating(self):
+        import copy
+
+        cases = (
+            ("legacy_gcn", {"AMD Legacy GCN": {}}, True),
+            ("vega", {"AMD Vega": {}}, True),
+            ("navi", {"AMD Navi": {}}, True),
+            (
+                "polaris_metal",
+                {
+                    "AMD Polaris": {
+                        PatchType.OVERWRITE_SYSTEM_VOLUME: {
+                            "/System/Library/Extensions": {"AMDMTLBronzeDriver.bundle": "12.5-25"},
+                        },
+                    },
+                },
+                True,
+            ),
+            (
+                "polaris_fb_only",
+                {
+                    "AMD Polaris": {
+                        PatchType.OVERWRITE_SYSTEM_VOLUME: {
+                            "/System/Library/Extensions": {"AMD9500Controller.kext": "13.5.2"},
+                        },
+                    },
+                },
+                False,
+            ),
+        )
+        for label, patchset, expect_disabled in cases:
+            host_c = _make_constants_for_host()
+            host_c.detected_os = os_data.os_data.tahoe.value
+            host_c.detected_os_version = "26.7.3"
+            host_c.detected_os_build = "25G342"
+            with (
+                self.subTest(label=label),
+                mock.patch("opencore_legacy_patcher.sys_patch.sys_patch.utilities.check_if_root_is_apfs_snapshot", return_value=False),
+                mock.patch("opencore_legacy_patcher.sys_patch.sys_patch.kernelcache.KernelCacheSupport") as kc_mock,
+                mock.patch("opencore_legacy_patcher.sys_patch.sys_patch.install_new_file"),
+                mock.patch.object(sys_patch.PatchSysVolume, "_preflight_checks", side_effect=lambda p, _s: p),
+                mock.patch.object(sys_patch.PatchSysVolume, "_resolve_metallib_support_pkg", return_value="/tmp/metallib"),
+                mock.patch.object(sys_patch.PatchSysVolume, "_write_patchset"),
+                mock.patch("opencore_legacy_patcher.sys_patch.sys_patch.sys_patch_helpers.SysPatchHelpers.disable_window_server_caching") as ws_mock,
+            ):
+                kc_mock.return_value.add_auxkc_support.side_effect = lambda _f, _s, _i, dest: dest
+                psv = sys_patch.PatchSysVolume(
+                    "MacPro5,1",
+                    host_c,
+                    hardware_details={
+                        HardwarePatchsetSettings.KERNEL_DEBUG_KIT_REQUIRED: False,
+                        HardwarePatchsetSettings.METALLIB_SUPPORT_PKG_REQUIRED: False,
+                    },
+                )
+                psv._execute_patchset(copy.deepcopy(patchset))
+                self.assertEqual(ws_mock.called, expect_disabled)
+
+
 if __name__ == "__main__":
     unittest.main()
