@@ -8,8 +8,8 @@ body:
       value: |
         Use this form to submit diagnostic data collected with `Collect-OCLP-Diagnostics.command`:
 
-        1. Download `OCLP-Diagnostic-Collector-v1.0.2.zip` (or raw `Collect-OCLP-Diagnostics.command`) from the [diagnostics-v1.0.2 release](https://github.com/cook0001/OpenCore-Legacy-Patcher/releases/tag/diagnostics-v1.0.2) and run it (unzip and double-click, or run `zsh ./Collect-OCLP-Diagnostics.command`).
-        2. Approve the optional admin prompt when possible so sanitized EFI configs (`config.plist`, `opencore-*.txt`) and `dmesg` are included. On unbootable Macs, run from RecoveryOS Terminal (`--target "/Volumes/Macintosh HD"`).
+        1. Download `OCLP-Diagnostic-Collector-v1.0.3.zip` (or raw `Collect-OCLP-Diagnostics.command`) from the [diagnostics-v1.0.3 release](https://github.com/cook0001/OpenCore-Legacy-Patcher/releases/tag/diagnostics-v1.0.3) and run it (unzip and double-click, or run `zsh ./Collect-OCLP-Diagnostics.command`).
+        2. Approve the optional admin prompt when possible so sanitized EFI configs (`config.plist`, `opencore-*.txt`) and `dmesg` are included. On unbootable or Hello-frozen Macs, run from RecoveryOS Terminal (`--no-unified-log --target "/Volumes/Macintosh HD"`).
         3. Drag and drop all generated `oclp-diag-*.zip` files into the **Diagnostic bundle attachment** field below. Serial numbers, MLB/ROM/UUIDs, MAC addresses, Wi-Fi SSIDs, emails, and local usernames are automatically redacted before zipping.
 
   - type: dropdown
