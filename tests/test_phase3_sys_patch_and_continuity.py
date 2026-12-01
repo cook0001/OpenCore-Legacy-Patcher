@@ -971,7 +971,7 @@ class BroadwellGraphicsCacheAndSigningTests(unittest.TestCase):
         blob[len(header):len(header) + len(text_seg)] = text_seg
         blob[len(header) + len(text_seg):len(header) + len(text_seg) + len(cs_cmd)] = cs_cmd
 
-        # Populate expected HalfPromotion window, LLVM targets, and AirFunctionBuilder hook sites
+        # Populate expected HalfPromotion window, LLVM/vISA targets, and hook sites
         hp_orig = bytes.fromhex(
             "488b7ee8807f1000755f4885ff745a4889f3"
             "f6472120"
@@ -988,6 +988,15 @@ class BroadwellGraphicsCacheAndSigningTests(unittest.TestCase):
             (0x0A4054, "488944244848895c2468"),
             (0x0A4B84, "498b4508488b78e8"),
             (0x0A5534, "4d8b67280f28842490000000"),
+            (0x587580, "554889e54883e4f8488d3de17b7e00ff"),
+            (0x46AA70, "554889e541574156534883e4f04883ec104189f7"),
+            (0x4017F0, "554889e54157415641554154534883e4f04883ec3044894c241c4489"),
+            (0x50D560, "554889e54157415641554154534883e4f04883ec3044894c240c4489"),
+            (0x4029A0, "554889e54883e4f04489c04989cb4989"),
+            (0x422240, "554889e54157415641554154534883e4f04883ec104989d7"),
+            (0x4038A0, "554889e54157415641554154534883e4f04883ec104989fe"),
+            (0x4E671D, "c7042408000000"),
+            (0x4E6989, "488b7c24384489fe"),
         ):
             b = bytes.fromhex(raw)
             blob[off:off + len(b)] = b
@@ -995,7 +1004,7 @@ class BroadwellGraphicsCacheAndSigningTests(unittest.TestCase):
         dest.parent.mkdir(parents=True, exist_ok=True)
         dest.write_bytes(blob)
 
-    def test_bdw_igc_patch_applies_both_fixes_idempotently_and_enforces_guards(self):
+    def test_bdw_igc_patch_applies_all_fixes_idempotently_and_enforces_guards(self):
         with tempfile.TemporaryDirectory() as tmp:
             src_root = Path(tmp) / "Universal-Binaries"
             igc = src_root / "12.5/System/Library/Extensions/AppleIntelGraphicsShared.bundle/Contents/MacOS/libigc.dylib"
@@ -1009,26 +1018,22 @@ class BroadwellGraphicsCacheAndSigningTests(unittest.TestCase):
             self.assertEqual(patched[0x2800:0x280C], bytes.fromhex("4889f04885f60f84a3000000"))
             self.assertEqual(patched[0x0A3C69:0x0A3C72], bytes.fromhex("e842ecf5ff0f1f4000"))
             self.assertEqual(patched[0x0A5534:0x0A5540], bytes.fromhex("e847d4f5ff0f1f8000000000"))
+            self.assertEqual(patched[0x29A0:0x29B0], bytes.fromhex("e8db4b580083f8020f8c893d4e00c704"))
+            self.assertEqual(patched[0x4E671D:0x4E6724], bytes.fromhex("e97ec2b1ff6690"))
+            self.assertEqual(patched[0x4E6989:0x4E6991], bytes.fromhex("e932c0b1ff0f1f00"))
 
             # Second pass is a no-op
             helpers.bdw_igc_patch(src_root)
             self.assertEqual(igc.read_bytes(), patched)
 
-            # Non-zero cave guard must fail loudly
-            self._build_synthetic_bdw_libigc(igc)
-            corrupt = bytearray(igc.read_bytes())
-            corrupt[0x2810] = 0xCC
-            igc.write_bytes(corrupt)
-            with self.assertRaises(Exception):
-                helpers.bdw_igc_patch(src_root)
-
-            # Mismatched hook site must fail loudly
-            self._build_synthetic_bdw_libigc(igc)
-            corrupt = bytearray(igc.read_bytes())
-            corrupt[0x0A4B84] = 0x90
-            igc.write_bytes(corrupt)
-            with self.assertRaises(Exception):
-                helpers.bdw_igc_patch(src_root)
+            # Non-zero cave guards and mismatched hook/target sites must fail loudly
+            for corrupt_off in (0x2810, 0x0A4B84, 0x29B0, 0x4E6989, 0x46AA70):
+                self._build_synthetic_bdw_libigc(igc)
+                corrupt = bytearray(igc.read_bytes())
+                corrupt[corrupt_off] ^= 0xFF
+                igc.write_bytes(corrupt)
+                with self.assertRaises(Exception):
+                    helpers.bdw_igc_patch(src_root)
 
 
 class AmdTahoeSelectorPatchTests(unittest.TestCase):

@@ -259,6 +259,15 @@ class SysPatchHelpers:
            GRFs, and DC0/EU hangs in RenderBox/QuartzCore). Injects a Gen8-gated
            (eRenderCoreFamily <= 0xb) helper in the __TEXT padding cave at 0x2800
            that zero-extends scalar i16 and vector <N x i16> operands to i32.
+
+        3. vISA::GlobalRA::expandSpillStackcall (0x4E65F0):
+           Lowering live caller/callee-save spills across stack calls
+           (visible_function_table / custom_fn in RenderBox/IconRendering) emits
+           Gen9+ Split Send G4_sends (opcode 0x33) unconditionally without
+           checking _getGenxPlatform(). Gen8 executes 0x33 as illegal/no-op,
+           leaving stack-fill reads uninitialized and hanging PSD/EU units.
+           Gated on _getGenxPlatform() < 2 in __TEXT cave 0x29A0, lowers
+           stack-call saves to 1-GRF mov r127 + send r126 (mlen=2) via SR.
         """
         path = Path(source_files_path) / "12.5/System/Library/Extensions/AppleIntelGraphicsShared.bundle/Contents/MacOS/libigc.dylib"
         if not path.exists():
@@ -285,58 +294,94 @@ class SysPatchHelpers:
             data[offset:offset + len(hp_orig)] = hp_patched
             modified = True
 
-        # 2. Gen8 i16 texture coordinate promotion in CreateAirReadTexture / CreateAirWriteTexture
-        cave_offset = 0x2800
-        cave_bytes = bytes.fromhex(
-            "4889f04885f60f84a3000000488b4f20488b493083790c0b0f8f910000005548"
-            "89e5415641554154534883ec204c8b67284889f34c8b2e4d8b7424184c89f7e8"
-            "bcb5a1004939c50f850d0000004c89f7e8bbb5a100e92900000041807d08100f"
-            "853b000000493945180f85310000004c89f7e899b5a1004889c7418b7520e8cd"
-            "c7a10066c744241001014c89e74889de4889c24889e1e805f07600e903000000"
-            "4889d84883c4205b415c415d415e5dc3554889e54c89ff488b7548e840ffffff"
-            "488945484c89ff4889dee831ffffff4889c34c89ff488b7560e822ffffff4889"
-            "4560498d4760488945585dc30f1f4000554889e54c89ff4c89c6e801ffffff49"
-            "89c0498b7f28498b47605dc30f1f4000554889e54c89ff4889c6e8e1feffff48"
-            "89455848895d785dc30f1f8000000000554889e54c89ff488b7530e8c0feffff"
-            "488945304c89ff488b7550e8b0feffff488945504c89ff4889dee8a1feffff48"
-            "89c34c89ff488b7520e892feffff48894520498b4508488b78e85dc30f1f4000"
-            "554889e54c89ff4c89f6e871feffff4989c64d8b67280f2885a00000005dc3"
-        )
-        # Expected prologues for the 4 LLVM helpers targeted by relative calls in cave_bytes
-        target_checks = (
-            (0xA1DE00, bytes.fromhex("554889e5b8b00600")),                      # Type::getInt16Ty
-            (0xA1DE10, bytes.fromhex("554889e5b8c80600")),                      # Type::getInt32Ty
-            (0xA1F050, bytes.fromhex("554889e54157415641554154534883ec184189f6")),  # VectorType::get
-            (0x7718A0, bytes.fromhex("554889e54157415641554154534883ec2848894dd0")),  # IRBuilder::CreateZExtOrTrunc
-        )
-        # (file_offset, original_bytes, patched_call_and_nop_bytes)
-        tex_hooks = (
-            (0x0A3C69, bytes.fromhex("498d47604889442448"),       bytes.fromhex("e842ecf5ff0f1f4000")),        # Read: coord/face/array
-            (0x0A3F96, bytes.fromhex("498b7f28498b4760"),         bytes.fromhex("e855e9f5ff0f1f00")),          # Read: ms sample
-            (0x0A4054, bytes.fromhex("488944244848895c2468"),     bytes.fromhex("e8b7e8f5ff0f1f440000")),      # Read: lod
-            (0x0A4B84, bytes.fromhex("498b4508488b78e8"),         bytes.fromhex("e8a7ddf5ff0f1f00")),          # Write: coord/face/array/sample
-            (0x0A5534, bytes.fromhex("4d8b67280f28842490000000"), bytes.fromhex("e847d4f5ff0f1f8000000000")),  # Write: lod
+        cave_patches = (
+            (
+                "Gen8 i16 texture coordinate",
+                "AirFunctionBuilder",
+                0x2800,
+                bytes.fromhex(
+                    "4889f04885f60f84a3000000488b4f20488b493083790c0b0f8f910000005548"
+                    "89e5415641554154534883ec204c8b67284889f34c8b2e4d8b7424184c89f7e8"
+                    "bcb5a1004939c50f850d0000004c89f7e8bbb5a100e92900000041807d08100f"
+                    "853b000000493945180f85310000004c89f7e899b5a1004889c7418b7520e8cd"
+                    "c7a10066c744241001014c89e74889de4889c24889e1e805f07600e903000000"
+                    "4889d84883c4205b415c415d415e5dc3554889e54c89ff488b7548e840ffffff"
+                    "488945484c89ff4889dee831ffffff4889c34c89ff488b7560e822ffffff4889"
+                    "4560498d4760488945585dc30f1f4000554889e54c89ff4c89c6e801ffffff49"
+                    "89c0498b7f28498b47605dc30f1f4000554889e54c89ff4889c6e8e1feffff48"
+                    "89455848895d785dc30f1f8000000000554889e54c89ff488b7530e8c0feffff"
+                    "488945304c89ff488b7550e8b0feffff488945504c89ff4889dee8a1feffff48"
+                    "89c34c89ff488b7520e892feffff48894520498b4508488b78e85dc30f1f4000"
+                    "554889e54c89ff4c89f6e871feffff4989c64d8b67280f2885a00000005dc3"
+                ),
+                (
+                    (0xA1DE00, bytes.fromhex("554889e5b8b00600")),                      # Type::getInt16Ty
+                    (0xA1DE10, bytes.fromhex("554889e5b8c80600")),                      # Type::getInt32Ty
+                    (0xA1F050, bytes.fromhex("554889e54157415641554154534883ec184189f6")),  # VectorType::get
+                    (0x7718A0, bytes.fromhex("554889e54157415641554154534883ec2848894dd0")),  # IRBuilder::CreateZExtOrTrunc
+                ),
+                (
+                    (0x0A3C69, bytes.fromhex("498d47604889442448"),       bytes.fromhex("e842ecf5ff0f1f4000")),        # Read: coord/face/array
+                    (0x0A3F96, bytes.fromhex("498b7f28498b4760"),         bytes.fromhex("e855e9f5ff0f1f00")),          # Read: ms sample
+                    (0x0A4054, bytes.fromhex("488944244848895c2468"),     bytes.fromhex("e8b7e8f5ff0f1f440000")),      # Read: lod
+                    (0x0A4B84, bytes.fromhex("498b4508488b78e8"),         bytes.fromhex("e8a7ddf5ff0f1f00")),          # Write: coord/face/array/sample
+                    (0x0A5534, bytes.fromhex("4d8b67280f28842490000000"), bytes.fromhex("e847d4f5ff0f1f8000000000")),  # Write: lod
+                ),
+            ),
+            (
+                "Gen8 stack-call spill lowering",
+                "GlobalRA::expandSpillStackcall",
+                0x29A0,
+                bytes.fromhex(
+                    "e8db4b580083f8020f8c893d4e00c7042408000000e96a3d4e00909090909090"
+                    "e8bb4b580083f8027c0d488b7c24384489fee9ba3f4e00488b7c24384489feba"
+                    "0100000031c9e8858046004989c4498bbd28020000be0a000000418b542450b9"
+                    "0a0000004531c041b9010000006a016a00e8daed3f004883c4104989c6498bbd"
+                    "2802000031f6488b442450488b5010b9010000004531c041b90100000068ff00"
+                    "00006a00e817ab50004883c410498bbd28020000be080000004889c2488b4c24"
+                    "7041b8000100004531c9e831ff3f004889442420488b7c2418488b742440488d"
+                    "542420e8b8f74100488b4424588b584881cb000100008b90b4000000488b88b8"
+                    "0000004531d24531db4885c97407448b114c8b5908498bbd2802000031f64c8b"
+                    "4424084c8b4c244841535241524156534154ba4a000000b908000000e8bf0d40"
+                    "004883c4304589fde9f83b4e00"
+                ),
+                (
+                    (0x587580, bytes.fromhex("554889e54883e4f8488d3de17b7e00ff")),                          # _getGenxPlatform
+                    (0x46AA70, bytes.fromhex("554889e541574156534883e4f04883ec104189f7")),                  # GlobalRA::createMsgDesc
+                    (0x4017F0, bytes.fromhex("554889e54157415641554154534883e4f04883ec3044894c241c4489")),  # IR_Builder::createSendMsgDesc
+                    (0x50D560, bytes.fromhex("554889e54157415641554154534883e4f04883ec3044894c240c4489")),  # IR_Builder::createDstRegRegion
+                    (0x4029A0, bytes.fromhex("554889e54883e4f04489c04989cb4989")),                          # IR_Builder::createMov
+                    (0x422240, bytes.fromhex("554889e54157415641554154534883e4f04883ec104989d7")),          # list::insert
+                    (0x4038A0, bytes.fromhex("554889e54157415641554154534883e4f04883ec104989fe")),          # IR_Builder::createInternalSendInst
+                ),
+                (
+                    (0x4E671D, bytes.fromhex("c7042408000000"),   bytes.fromhex("e97ec2b1ff6690")),    # Cap chunk size <= 2 owords (1 GRF)
+                    (0x4E6989, bytes.fromhex("488b7c24384489fe"), bytes.fromhex("e932c0b1ff0f1f00")),  # Emit mov r127 + send r126 (mlen=2)
+                ),
+            ),
         )
 
-        i16_already_applied = (
-            data[cave_offset:cave_offset + len(cave_bytes)] == cave_bytes
-            and all(data[off:off + len(pat)] == pat for off, _, pat in tex_hooks)
-        )
-        if i16_already_applied:
-            logging.info("- libigc.dylib Gen8 i16 texture coordinate patch already applied")
-        else:
+        for label, site_name, cave_offset, cave_bytes, target_checks, hooks in cave_patches:
+            already_applied = (
+                data[cave_offset:cave_offset + len(cave_bytes)] == cave_bytes
+                and all(data[off:off + len(pat)] == pat for off, _, pat in hooks)
+            )
+            if already_applied:
+                logging.info(f"- libigc.dylib {label} patch already applied")
+                continue
+
             for off, expected in target_checks:
                 if data[off:off + len(expected)] != expected:
                     raise Exception(f"Unexpected libigc.dylib target prologue at 0x{off:x} in {path}")
             if data[cave_offset:cave_offset + len(cave_bytes)] != bytes(len(cave_bytes)):
                 raise Exception(f"Expected zeroed __TEXT cave at 0x{cave_offset:x} in {path}")
-            for off, orig, _ in tex_hooks:
+            for off, orig, _ in hooks:
                 if data[off:off + len(orig)] != orig:
-                    raise Exception(f"Unexpected AirFunctionBuilder bytes at 0x{off:x} in {path}")
+                    raise Exception(f"Unexpected {site_name} bytes at 0x{off:x} in {path}")
 
-            logging.info("- Patching 12.5 libigc.dylib Gen8 i16 texture coordinate promotion for Broadwell")
+            logging.info(f"- Patching 12.5 libigc.dylib {label} for Broadwell")
             data[cave_offset:cave_offset + len(cave_bytes)] = cave_bytes
-            for off, _, pat in tex_hooks:
+            for off, _, pat in hooks:
                 data[off:off + len(pat)] = pat
             modified = True
 
