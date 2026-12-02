@@ -223,6 +223,12 @@ class BuildSupport:
                 zip_file.extractall(self.constants.oc_folder)
             item.unlink()
 
+        for dsym in list(self.constants.kexts_path.glob("*.dSYM")):
+            if dsym.is_dir():
+                shutil.rmtree(dsym)
+            elif dsym.exists():
+                dsym.unlink()
+
         if not self.constants.recovery_status:
             # Crashes in RecoveryOS for unknown reason
             for i in self.constants.build_path.rglob("__MACOSX"):

@@ -157,32 +157,33 @@ class BuildGraphicsAudio:
         """
 
         if not self.constants.custom_model:
-            for i, device in enumerate(self.computer.gpus):
-                    logging.info(f"- Found dGPU ({i + 1}): {utilities.friendly_hex(device.vendor_id)}:{utilities.friendly_hex(device.device_id)}")
-                    self.config["#Revision"][f"Hardware-iMac-dGPU-{i + 1}"] = f"{utilities.friendly_hex(device.vendor_id)}:{utilities.friendly_hex(device.device_id)}"
+            dgpu_index = 0
+            for device in self.computer.gpus:
+                if isinstance(device, device_probe.Intel):
+                    continue
+                dgpu_index += 1
+                logging.info(f"- Found dGPU ({dgpu_index}): {utilities.friendly_hex(device.vendor_id)}:{utilities.friendly_hex(device.device_id)}")
+                self.config["#Revision"][f"Hardware-iMac-dGPU-{dgpu_index}"] = f"{utilities.friendly_hex(device.vendor_id)}:{utilities.friendly_hex(device.device_id)}"
 
-                    # Work-around for AMD Navi MXM cards with PCIe bridge
-                    if not self.computer.dgpu:
-                        self.computer.dgpu=self.computer.gpus[i]
+                # Work-around for AMD Navi MXM cards with PCIe bridge
+                if not self.computer.dgpu:
+                    self.computer.dgpu = device
 
-                    if device.pci_path != self.computer.dgpu.pci_path:
-                        logging.info("- device path and GFX0 Device path are different")
-                        self.gfx0_path = device.pci_path
-                        logging.info(f"- Set GFX0 Device Path: {self.gfx0_path}")
-                        self.computer.dgpu.device_id = device.device_id
-                        self.device_id = device.device_id
-                        logging.info(f"- Found GPU Arch: {device.arch}")
-                        if device.arch in [device_probe.AMD.Archs.Navi]:
-                            self.computer.dgpu.arch = device.arch
+                if device.pci_path != self.computer.dgpu.pci_path:
+                    logging.info("- device path and GFX0 Device path are different")
+                    self.gfx0_path = device.pci_path
+                    logging.info(f"- Set GFX0 Device Path: {self.gfx0_path}")
+                    self.computer.dgpu.device_id = device.device_id
+                    self.device_id = device.device_id
+                    logging.info(f"- Found GPU Arch: {device.arch}")
+                    if device.arch in [device_probe.AMD.Archs.Navi]:
+                        self.computer.dgpu.arch = device.arch
+                else:
+                    self.gfx0_path = self.computer.dgpu.pci_path
+                    logging.info(f"- Found GFX0 Device Path: {self.gfx0_path}")
+                    logging.info(f"- Found GPU Arch: {self.computer.dgpu.arch}")
 
-                        # self.computer.dgpu.vendor_id = device.vendor_id
-                        # self.vendor_id = device.vendor_id
-                    else:
-                        self.gfx0_path = self.computer.dgpu.pci_path
-                        logging.info(f"- Found GFX0 Device Path: {self.gfx0_path}")
-                        logging.info(f"- Found GPU Arch: {self.computer.dgpu.arch}")
-
-        else:
+        if not self.gfx0_path:
             if not self.constants.custom_model:
                 logging.info("- Failed to find GFX0 Device path, falling back on known logic")
             if self.model in ["iMac11,1", "iMac11,3"]:
@@ -491,9 +492,9 @@ class BuildGraphicsAudio:
         General iMac MXM Handler
         """
 
-        self._backlight_path_detection()
         # Check GPU Vendor
         if self.constants.metal_build is True:
+            self._backlight_path_detection()
             logging.info("- Adding Metal GPU patches on request")
             if self.constants.imac_vendor == "AMD":
                 self._amd_mxm_patch(self.gfx0_path)
@@ -501,7 +502,10 @@ class BuildGraphicsAudio:
                 self._nvidia_mxm_patch(self.gfx0_path)
             else:
                 logging.info("- Failed to find vendor")
-        elif not self.constants.custom_model and self.model in model_array.LegacyGPU and self.computer.dgpu:
+        elif not self.constants.custom_model and self.model in model_array.LegacyGPU and self.model.startswith("iMac"):
+            self._backlight_path_detection()
+            if not self.computer.dgpu:
+                return
             logging.info(f"- Detected dGPU: {utilities.friendly_hex(self.computer.dgpu.vendor_id)}:{utilities.friendly_hex(self.computer.dgpu.device_id)}")
             if self.computer.dgpu.arch in [
                 device_probe.AMD.Archs.Legacy_GCN_7000,
