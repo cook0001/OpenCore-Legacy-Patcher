@@ -281,6 +281,11 @@ class SettingsPanel(wx.Panel):
                     "description": ["Suppress automatic checks for OpenCore Legacy Patcher updates."],
                     "override_function": self._update_global_settings,
                 },
+                "Check for Updates": {
+                    "type": "button",
+                    "function": lambda event: self.app.check_for_updates_manual(),
+                    "description": ["Check GitHub for a newer release of OpenCore Legacy Patcher."],
+                },
                 "Disable Reporting": {
                     "type": "checkbox",
                     "value": self._read_prop("DisableCrashAndAnalyticsReporting", False),

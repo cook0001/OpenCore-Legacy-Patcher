@@ -5,11 +5,14 @@ gui_update.py: In-window UI for updating OpenCore Legacy Patcher
 import wx
 import sys
 import time
+import shutil
 import logging
 import threading
 import subprocess
+import urllib.parse
 
 from pathlib import Path
+from typing import Optional
 
 from .. import constants
 from ..wx_gui import gui_support
@@ -26,9 +29,12 @@ class UpdatePanel(wx.Panel):
         logging.info("Initializing Update Panel")
         self.app = app
         self.constants = global_constants
-        self.pkg_download_path = self.constants.payload_path / "OpenCore-Patcher.pkg"
+        self.update_staging_dir = self.constants.payload_path / "update_staging"
+        self.downloaded_file_path: Optional[Path] = None
+        self.pkg_download_path: Optional[Path] = None
+        self._step_notice: Optional[tuple] = None
         self.url = url
-        self.version_label = version_label
+        self.version_label = str(version_label) if version_label else ""
         self.active_step: wx.Panel = None
 
         self.sizer = wx.BoxSizer(wx.VERTICAL)
@@ -42,20 +48,64 @@ class UpdatePanel(wx.Panel):
         self.sizer.Add(panel, 1, wx.EXPAND)
         self.Layout()
 
+    def _prepare_staging_dir(self) -> Path:
+        if self.update_staging_dir.exists():
+            shutil.rmtree(self.update_staging_dir, ignore_errors=True)
+        self.update_staging_dir.mkdir(parents=True, exist_ok=True)
+        return self.update_staging_dir
+
+    def _resolve_download_filename(self, url: str) -> str:
+        name = Path(urllib.parse.urlparse(url).path).name
+        if name.endswith(".pkg") or name.endswith(".pkg.zip"):
+            return name
+        return "OpenCore-Patcher.pkg.zip" if url.endswith(".zip") else "OpenCore-Patcher.pkg"
+
+    def _resolve_extracted_pkg(self, staging_dir: Path) -> Optional[Path]:
+        preferred_names = (
+            ("OpenCore-Patcher-OCPBP.pkg", "OpenCore-Patcher.pkg")
+            if getattr(self.constants, "ocpbp_bundled_build", False)
+            else ("OpenCore-Patcher.pkg", "OpenCore-Patcher-OCPBP.pkg")
+        )
+
+        for target_name in preferred_names:
+            direct = staging_dir / target_name
+            if direct.is_file():
+                return direct
+            nested = sorted(
+                p for p in staging_dir.rglob(target_name)
+                if p.is_file() and "__MACOSX" not in p.parts
+            )
+            if nested:
+                return min(nested, key=lambda p: len(p.parts))
+
+        fallback = sorted(
+            p for p in staging_dir.rglob("*.pkg")
+            if p.is_file() and "__MACOSX" not in p.parts
+        )
+        if fallback:
+            return min(fallback, key=lambda p: len(p.parts))
+        return None
+
     def start(self) -> None:
-        if self.url == "" or self.version_label == "":
-            info = updates.CheckBinaryUpdates(self.constants).check_binary_updates()
+        if not self.url or not self.version_label:
+            info = updates.CheckBinaryUpdates(self.constants).check_binary_updates(force=True)
             if info:
-                self.version_label = info["Version"]
+                self.version_label = str(info["Version"])
                 self.url = info["Link"]
             else:
                 wx.MessageBox("Failed to retrieve update information.", "Critical Error", wx.OK | wx.ICON_ERROR)
-                sys.exit(1)
+                self.app.go_home()
+                return
 
         logging.info(f"Update URL: {self.url} ({self.version_label})")
 
+        should_return_home = False
         self.app.set_busy(True, "updating application")
         try:
+            self._prepare_staging_dir()
+            file_name = self._resolve_download_filename(self.url)
+            self.downloaded_file_path = self.update_staging_dir / file_name
+
             prog = gui_support.IndeterminateProgressPanel(
                 self,
                 self.constants,
@@ -64,20 +114,16 @@ class UpdatePanel(wx.Panel):
             )
             self._set_step(prog)
 
-            file_name = "OpenCore-Patcher.pkg.zip" if self.url.endswith(".zip") else "OpenCore-Patcher.pkg"
-            download_obj = network_handler.DownloadObject(self.url, self.constants.payload_path / file_name)
+            download_obj = network_handler.DownloadObject(self.url, self.downloaded_file_path)
 
             if not self.app.show_download(
                 download_obj,
                 f"OpenCore Patcher {self.version_label}",
                 download_icon=str(self.constants.app_icon_path),
             ):
-                wx.MessageBox(
-                    "Failed to download update. Please manually download OpenCore Legacy Patcher from GitHub.",
-                    "Critical Error!",
-                    wx.OK | wx.ICON_ERROR,
-                )
-                sys.exit(1)
+                logging.info("Update download did not complete")
+                should_return_home = True
+                return
 
             prog = gui_support.IndeterminateProgressPanel(
                 self,
@@ -88,17 +134,31 @@ class UpdatePanel(wx.Panel):
             self._set_step(prog)
             wx.Yield()
 
+            self._step_notice = None
             if not self._run_bg(self._extract_update):
-                sys.exit(1)
+                prog.stop()
+                if self._step_notice:
+                    title, message, style = self._step_notice
+                    wx.MessageBox(message, title, style)
+                should_return_home = True
+                return
 
             prog.set_message("Installing update...")
+            self._step_notice = None
             if not self._run_bg(self._install_update):
-                sys.exit(1)
+                prog.stop()
+                if self._step_notice:
+                    title, message, style = self._step_notice
+                    wx.MessageBox(message, title, style)
+                should_return_home = True
+                return
 
             prog.stop()
             self._show_complete()
         finally:
             self.app.set_busy(False)
+            if should_return_home:
+                self.app.go_home()
 
     def _run_bg(self, fn) -> bool:
         ok = True
@@ -113,36 +173,53 @@ class UpdatePanel(wx.Panel):
         return ok
 
     def _extract_update(self) -> bool:
-        if not self.url.endswith(".zip"):
+        if not self.downloaded_file_path or not self.downloaded_file_path.name.endswith(".zip"):
+            self.pkg_download_path = self.downloaded_file_path
+            if self.pkg_download_path is None or not self.pkg_download_path.is_file():
+                self._step_notice = ("Critical Error!", "Downloaded update package is missing.", wx.OK | wx.ICON_ERROR)
+                return False
             return True
 
         logging.info("Extracting nightly update")
-        if Path(self.pkg_download_path).exists():
-            subprocess.run(["/bin/rm", "-rf", str(self.pkg_download_path)])
-
         result = subprocess.run(
-            ["/usr/bin/ditto", "-xk", str(self.constants.payload_path / "OpenCore-Patcher.pkg.zip"), str(self.constants.payload_path)],
+            ["/usr/bin/ditto", "-xk", str(self.downloaded_file_path), str(self.update_staging_dir)],
             capture_output=True,
         )
         if result.returncode != 0:
             logging.error("Failed to extract update.")
             subprocess_wrapper.log(result)
-            wx.CallAfter(wx.MessageBox, f"Failed to extract update. Error: {result.stderr.decode('utf-8')}", "Critical Error!", wx.OK | wx.ICON_ERROR)
+            err = result.stderr.decode("utf-8", errors="replace")
+            self._step_notice = ("Critical Error!", f"Failed to extract update. Error: {err}", wx.OK | wx.ICON_ERROR)
+            return False
+
+        self.pkg_download_path = self._resolve_extracted_pkg(self.update_staging_dir)
+        if self.pkg_download_path is None:
+            logging.error("No installer package found in extracted update archive.")
+            self._step_notice = ("Critical Error!", "No installer package was found inside the downloaded archive.", wx.OK | wx.ICON_ERROR)
             return False
         return True
 
     def _install_update(self) -> bool:
+        if self.pkg_download_path is None or not self.pkg_download_path.is_file():
+            self._step_notice = ("Critical Error!", "Update installer package is missing.", wx.OK | wx.ICON_ERROR)
+            return False
+
         logging.info(f"Installing update: {self.pkg_download_path}")
         result = subprocess_wrapper.run_as_root(["/usr/sbin/installer", "-pkg", str(self.pkg_download_path), "-target", "/"], capture_output=True)
+        stderr_text = result.stderr.decode("utf-8", errors="replace")
         if result.returncode != 0:
-            if "User cancelled" in result.stderr.decode("utf-8"):
+            if "User cancelled" in stderr_text:
                 logging.info("User cancelled update")
-                wx.CallAfter(wx.MessageBox, "User cancelled update", "Update Cancelled", wx.OK | wx.ICON_INFORMATION)
+                self._step_notice = ("Update Cancelled", "User cancelled update", wx.OK | wx.ICON_INFORMATION)
             else:
                 logging.critical("Failed to install update.")
                 subprocess_wrapper.log(result)
                 subprocess.run(["/usr/bin/open", str(self.pkg_download_path)])
-                wx.CallAfter(wx.MessageBox, "Failed to install update. Please install OpenCore-Patcher.pkg manually or download from GitHub.", "Critical Error!", wx.OK | wx.ICON_ERROR)
+                self._step_notice = (
+                    "Critical Error!",
+                    f"Failed to install update. Please install {self.pkg_download_path.name} manually or download from GitHub.",
+                    wx.OK | wx.ICON_ERROR,
+                )
             return False
         return True
 

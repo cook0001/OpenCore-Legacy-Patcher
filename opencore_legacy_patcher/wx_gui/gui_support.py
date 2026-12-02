@@ -64,6 +64,7 @@ class GenerateMenubar:
         fileMenu = wx.Menu()
 
         aboutItem = fileMenu.Append(wx.ID_ABOUT, "&About OpenCore Legacy Patcher")
+        checkUpdatesItem = fileMenu.Append(wx.ID_ANY, gui_strings.MAIN_MENU["check_updates_menu"])
         fileMenu.AppendSeparator()
         revealLogItem = fileMenu.Append(wx.ID_ANY, "&Reveal Log File")
 
@@ -71,6 +72,11 @@ class GenerateMenubar:
         self.frame.SetMenuBar(menubar)
 
         self.frame.Bind(wx.EVT_MENU, lambda event: gui_about.AboutFrame(self.constants), aboutItem)
+        self.frame.Bind(
+            wx.EVT_MENU,
+            lambda event: self.frame.check_for_updates_manual() if hasattr(self.frame, "check_for_updates_manual") else None,
+            checkUpdatesItem,
+        )
         self.frame.Bind(wx.EVT_MENU, lambda event: subprocess.run(["/usr/bin/open", "--reveal", self.constants.log_filepath]), revealLogItem)
 
 

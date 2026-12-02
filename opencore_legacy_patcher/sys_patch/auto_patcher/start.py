@@ -4,7 +4,6 @@ start.py: Start automatic patching of host
 
 import logging
 import plistlib
-import requests
 import subprocess
 import webbrowser
 
@@ -17,7 +16,6 @@ from ...support import (
     utilities,
     updates,
     global_settings,
-    network_handler,
 )
 from ..patchsets import (
     HardwarePatchsetDetection,
@@ -51,95 +49,37 @@ class StartAutomaticPatching:
 
         """
 
-        from ...wx_gui import (
-            gui_entry,
-            gui_support
-        )
+        from ...wx_gui import gui_entry
 
         logging.info("- Starting Automatic Patching")
 
-        dict = updates.CheckBinaryUpdates(self.constants).check_binary_updates()
-        if dict:
-            import wx
-            import wx.html2
-            import markdown2
+        update_check_failed = False
+        skipped_newer_version = None
+        if updates.CheckBinaryUpdates.should_auto_check(self.constants):
+            checker = updates.CheckBinaryUpdates(self.constants)
+            update_info = checker.check_binary_updates()
+            if checker.last_error:
+                update_check_failed = True
 
-            version = dict["Version"]
-            logging.info(f"- Found new version: {version}")
-
-            app = wx.App()
-            mainframe = wx.Frame(None, -1, "OpenCore Legacy Patcher")
-
-            ID_GITHUB = wx.NewId()
-            ID_UPDATE = wx.NewId()
-
-            url = getattr(self.constants, "repo_releases_api", updates.REPO_LATEST_RELEASE_URL)
-            response = requests.get(url).json()
-            try:
-                changelog = response["body"].split("## Asset Information")[0]
-            except: #if user constantly checks for updates, github will rate limit them
-                changelog = """## Unable to fetch changelog
-
-Please check the Github page for more information about this release."""
-
-            html_markdown = markdown2.markdown(changelog, extras=["tables"])
-            html_css = css_data.updater_css
-            frame = wx.Dialog(None, -1, title="", size=(650, 500))
-            frame.SetMinSize((650, 500))
-            frame.SetWindowStyle(wx.STAY_ON_TOP)
-            panel = wx.Panel(frame)
-            sizer = wx.BoxSizer(wx.VERTICAL)
-            sizer.AddSpacer(10)
-            self.title_text = wx.StaticText(panel, label="A new version of OpenCore Legacy Patcher is available!")
-            self.description = wx.StaticText(panel, label=f"OpenCore Legacy Patcher {version} is now available - You have {self.constants.patcher_version}{' (Nightly)' if not self.constants.commit_info[0].startswith('refs/tags') else ''}. Would you like to update?")
-            self.title_text.SetFont(gui_support.font_factory(19, wx.FONTWEIGHT_BOLD))
-            self.description.SetFont(gui_support.font_factory(13, wx.FONTWEIGHT_NORMAL))
-            self.web_view = wx.html2.WebView.New(panel, style=wx.BORDER_SUNKEN)
-            html_code = f'''
-<html>
-    <head>
-        <style>
-            {html_css}
-        </style>
-    </head>
-    <body class="markdown-body">
-        {html_markdown.replace("<a href=", "<a target='_blank' href=")}
-    </body>
-</html>
-'''
-            self.web_view.SetPage(html_code, "")
-            self.web_view.Bind(wx.html2.EVT_WEBVIEW_NEWWINDOW, self._onWebviewNav)
-            self.web_view.EnableContextMenu(False)
-            self.close_button = wx.Button(panel, label="Ignore")
-            self.close_button.Bind(wx.EVT_BUTTON, lambda event: frame.EndModal(wx.ID_CANCEL))
-            self.view_button = wx.Button(panel, ID_GITHUB, label="View on GitHub")
-            self.view_button.Bind(wx.EVT_BUTTON, lambda event: frame.EndModal(ID_GITHUB))
-            self.install_button = wx.Button(panel, label="Download and Install")
-            self.install_button.Bind(wx.EVT_BUTTON, lambda event: frame.EndModal(ID_UPDATE))
-            self.install_button.SetDefault()
-
-            buttonsizer = wx.BoxSizer(wx.HORIZONTAL)
-            buttonsizer.Add(self.close_button, 0, wx.ALIGN_CENTRE | wx.RIGHT, 5)
-            buttonsizer.Add(self.view_button, 0, wx.ALIGN_CENTRE | wx.LEFT|wx.RIGHT, 5)
-            buttonsizer.Add(self.install_button, 0, wx.ALIGN_CENTRE | wx.LEFT, 5)
-            sizer = wx.BoxSizer(wx.VERTICAL)
-            sizer.Add(self.title_text, 0, wx.ALIGN_CENTRE | wx.TOP, 20)
-            sizer.Add(self.description, 0, wx.ALIGN_CENTRE | wx.BOTTOM, 20)
-            sizer.Add(self.web_view, 1, wx.EXPAND | wx.LEFT|wx.RIGHT, 10)
-            sizer.Add(buttonsizer, 0, wx.ALIGN_RIGHT | wx.ALL, 20)
-            panel.SetSizer(sizer)
-            frame.Centre()
-
-            result = frame.ShowModal()
-
-
-            if result == ID_GITHUB:
-                webbrowser.open(dict["Github Link"])
-            elif result == ID_UPDATE:
-                gui_entry.EntryPoint(self.constants).start(entry=gui_entry.SupportedEntryPoints.UPDATE_APP)
-
-
-            return
+            if update_info:
+                version = update_info["Version"]
+                logging.info(f"- Found new version: {version}")
+                if updates.CheckBinaryUpdates.is_version_skipped(version):
+                    logging.info(f"- Skipping update notification for {version} (user skipped)")
+                    skipped_newer_version = str(version)
+                else:
+                    action = self._prompt_update_dialog(update_info)
+                    if action == "github":
+                        webbrowser.open(update_info["Github Link"])
+                        return
+                    if action == "update":
+                        gui_entry.EntryPoint(self.constants).start(entry=gui_entry.SupportedEntryPoints.UPDATE_APP)
+                        return
+                    if action == "skip":
+                        updates.CheckBinaryUpdates.skip_version(version)
+                        skipped_newer_version = str(version)
+                    elif action == "ignore":
+                        skipped_newer_version = str(version)
 
         if utilities.check_seal() is True:
             logging.info("- Detected Snapshot seal intact, detecting patches")
@@ -158,12 +98,13 @@ Please check the Github page for more information about this release."""
                     if patches[patch] is True and not patch.startswith("Settings") and not patch.startswith("Validation"):
                         patch_string += f"- {patch}\n"
 
-                logging.info("- No new binaries found on Github, proceeding with patching")
-
-                warning_str = ""
-                release_api_url = getattr(self.constants, "repo_releases_api", updates.REPO_LATEST_RELEASE_URL)
-                if network_handler.NetworkUtilities(release_api_url).verify_network_connection() is False:
+                if update_check_failed:
                     warning_str = f"""\n\nWARNING: We're unable to verify whether there are any new releases of OpenCore Legacy Patcher on Github. Be aware that you may be using an outdated version for this OS. If you're unsure, verify on Github that OpenCore Legacy Patcher {self.constants.patcher_version} is the latest official release"""
+                elif skipped_newer_version:
+                    warning_str = f"\n\nNOTE: OpenCore Legacy Patcher {skipped_newer_version} is available on GitHub (currently running {self.constants.patcher_version})."
+                else:
+                    logging.info("- No new binaries found on Github, proceeding with patching")
+                    warning_str = ""
 
                 args = [
                     "/usr/bin/osascript",
@@ -187,6 +128,87 @@ Please check the Github page for more information about this release."""
 
         if self._determine_if_versions_match():
             self._determine_if_boot_matches()
+
+    def _prompt_update_dialog(self, update_info: dict) -> str:
+        import wx
+        import wx.html2
+        import markdown2
+        from ...wx_gui import gui_support
+
+        version = update_info["Version"]
+        changelog = update_info.get("Changelog") or (
+            "## Unable to fetch changelog\n\n"
+            "Please check the Github page for more information about this release."
+        )
+        html_markdown = markdown2.markdown(changelog, extras=["tables"]).replace("<a href=", "<a target='_blank' href=")
+        nightly = " (Nightly)" if not (self.constants.commit_info[0] or "").startswith("refs/tags") else ""
+        html_code = (
+            f"<html><head><style>{css_data.updater_css}</style></head>"
+            f"<body class='markdown-body'>{html_markdown}</body></html>"
+        )
+
+        app = wx.App()
+        mainframe = wx.Frame(None, -1, "OpenCore Legacy Patcher")
+        frame = wx.Dialog(None, -1, title="", size=(650, 500))
+        try:
+            frame.SetMinSize((650, 500))
+            frame.SetWindowStyle(wx.STAY_ON_TOP)
+
+            ID_SKIP = wx.NewId()
+            ID_GITHUB = wx.NewId()
+            ID_UPDATE = wx.NewId()
+
+            panel = wx.Panel(frame)
+            title_text = wx.StaticText(panel, label="A new version of OpenCore Legacy Patcher is available!")
+            description = wx.StaticText(
+                panel,
+                label=f"OpenCore Legacy Patcher {version} is now available - You have {self.constants.patcher_version}{nightly}. Would you like to update?",
+            )
+            title_text.SetFont(gui_support.font_factory(19, wx.FONTWEIGHT_BOLD))
+            description.SetFont(gui_support.font_factory(13, wx.FONTWEIGHT_NORMAL))
+
+            web_view = wx.html2.WebView.New(panel, style=wx.BORDER_SUNKEN)
+            web_view.SetPage(html_code, "")
+            web_view.Bind(wx.html2.EVT_WEBVIEW_NEWWINDOW, self._onWebviewNav)
+            web_view.EnableContextMenu(False)
+
+            skip_button = wx.Button(panel, ID_SKIP, label="Skip This Version")
+            skip_button.Bind(wx.EVT_BUTTON, lambda event: frame.EndModal(ID_SKIP))
+            close_button = wx.Button(panel, label="Ignore")
+            close_button.Bind(wx.EVT_BUTTON, lambda event: frame.EndModal(wx.ID_CANCEL))
+            view_button = wx.Button(panel, ID_GITHUB, label="View on GitHub")
+            view_button.Bind(wx.EVT_BUTTON, lambda event: frame.EndModal(ID_GITHUB))
+            install_button = wx.Button(panel, label="Download and Install")
+            install_button.Bind(wx.EVT_BUTTON, lambda event: frame.EndModal(ID_UPDATE))
+            install_button.SetDefault()
+
+            buttonsizer = wx.BoxSizer(wx.HORIZONTAL)
+            buttonsizer.Add(skip_button, 0, wx.ALIGN_CENTRE | wx.RIGHT, 5)
+            buttonsizer.Add(close_button, 0, wx.ALIGN_CENTRE | wx.LEFT | wx.RIGHT, 5)
+            buttonsizer.Add(view_button, 0, wx.ALIGN_CENTRE | wx.LEFT | wx.RIGHT, 5)
+            buttonsizer.Add(install_button, 0, wx.ALIGN_CENTRE | wx.LEFT, 5)
+
+            sizer = wx.BoxSizer(wx.VERTICAL)
+            sizer.Add(title_text, 0, wx.ALIGN_CENTRE | wx.TOP, 20)
+            sizer.Add(description, 0, wx.ALIGN_CENTRE | wx.BOTTOM, 20)
+            sizer.Add(web_view, 1, wx.EXPAND | wx.LEFT | wx.RIGHT, 10)
+            sizer.Add(buttonsizer, 0, wx.ALIGN_RIGHT | wx.ALL, 20)
+            panel.SetSizer(sizer)
+            frame.Centre()
+
+            result = frame.ShowModal()
+            if result == ID_GITHUB:
+                return "github"
+            if result == ID_UPDATE:
+                return "update"
+            if result == ID_SKIP:
+                return "skip"
+            return "ignore"
+        finally:
+            frame.Destroy()
+            mainframe.Destroy()
+            app.ExitMainLoop()
+            app.Destroy()
 
 
     def _onWebviewNav(self, event):

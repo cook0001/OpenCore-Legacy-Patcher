@@ -1,0 +1,441 @@
+import tempfile
+import types
+import unittest
+from pathlib import Path
+from unittest import mock
+
+import requests
+from packaging import version
+
+from opencore_legacy_patcher import constants
+from opencore_legacy_patcher.support import global_settings, updates
+from opencore_legacy_patcher.sys_patch.auto_patcher import start as auto_patch_start
+from opencore_legacy_patcher.sys_patch.patchsets import HardwarePatchsetValidation
+from opencore_legacy_patcher.wx_gui import gui_main_menu, gui_support, gui_update
+
+
+def _make_constants(patcher_version: str = "3.0.0", ocpbp: bool = False) -> constants.Constants:
+    c = constants.Constants()
+    c.patcher_version = patcher_version
+    c.commit_info = (f"refs/tags/{patcher_version}", "2026-11-18", "")
+    c.ocpbp_bundled_build = ocpbp
+    c.computer = types.SimpleNamespace(real_model="MacBookPro11,1", build_model=None, oclp_version=patcher_version)
+    return c
+
+
+class CheckBinaryUpdatesTests(unittest.TestCase):
+    def test_single_get_and_changelog_extraction(self) -> None:
+        c = _make_constants()
+        payload = {
+            "tag_name": "3.1.0",
+            "body": "## Release Notes\n- Fixed updater\n\n## Asset Information\nSHA256: abc",
+            "assets": [
+                {
+                    "name": "OpenCore-Patcher.pkg",
+                    "browser_download_url": "https://example.com/OpenCore-Patcher.pkg",
+                }
+            ],
+        }
+        resp = mock.MagicMock()
+        resp.status_code = 200
+        resp.json.return_value = payload
+
+        with mock.patch.object(updates.network_handler.NetworkUtilities, "verify_network_connection", side_effect=AssertionError("should not be called")), \
+             mock.patch.object(updates.network_handler.NetworkUtilities, "get", return_value=resp) as mock_get:
+            checker = updates.CheckBinaryUpdates(c)
+            details = checker.check_binary_updates()
+
+        self.assertIsNotNone(details)
+        self.assertEqual(details["Version"], version.parse("3.1.0"))
+        self.assertEqual(details["Changelog"], "## Release Notes\n- Fixed updater")
+        self.assertIsNone(checker.last_error)
+        mock_get.assert_called_once_with(c.repo_releases_api)
+
+    def test_handles_empty_response_invalid_json_and_http_errors(self) -> None:
+        c = _make_constants()
+
+        with mock.patch.object(updates.network_handler.NetworkUtilities, "get", return_value=requests.Response()):
+            checker = updates.CheckBinaryUpdates(c)
+            self.assertIsNone(checker.check_binary_updates())
+            self.assertIsNotNone(checker.last_error)
+
+        bad_http = mock.MagicMock(status_code=403)
+        with mock.patch.object(updates.network_handler.NetworkUtilities, "get", return_value=bad_http):
+            checker = updates.CheckBinaryUpdates(c)
+            self.assertIsNone(checker.check_binary_updates())
+            self.assertEqual(checker.last_error, "HTTP 403")
+
+        bad_json = mock.MagicMock(status_code=200)
+        bad_json.json.side_effect = ValueError("not json")
+        with mock.patch.object(updates.network_handler.NetworkUtilities, "get", return_value=bad_json):
+            checker = updates.CheckBinaryUpdates(c)
+            self.assertIsNone(checker.check_binary_updates())
+            self.assertIn("not json", checker.last_error)
+
+    def test_up_to_date_has_no_error_and_force_refreshes_cache(self) -> None:
+        c = _make_constants("3.1.0")
+        resp_same = mock.MagicMock(status_code=200)
+        resp_same.json.return_value = {"tag_name": "3.1.0", "assets": []}
+
+        with mock.patch.object(updates.network_handler.NetworkUtilities, "get", return_value=resp_same):
+            checker = updates.CheckBinaryUpdates(c)
+            self.assertIsNone(checker.check_binary_updates())
+            self.assertIsNone(checker.last_error)
+
+        c2 = _make_constants("3.0.0")
+        resp_v1 = mock.MagicMock(status_code=200)
+        resp_v1.json.return_value = {
+            "tag_name": "3.1.0",
+            "assets": [{"name": "OpenCore-Patcher.pkg", "browser_download_url": "https://example.com/3.1.0.pkg"}],
+        }
+        resp_v2 = mock.MagicMock(status_code=200)
+        resp_v2.json.return_value = {
+            "tag_name": "3.2.0",
+            "assets": [{"name": "OpenCore-Patcher.pkg", "browser_download_url": "https://example.com/3.2.0.pkg"}],
+        }
+        checker2 = updates.CheckBinaryUpdates(c2)
+        with mock.patch.object(updates.network_handler.NetworkUtilities, "get", side_effect=[resp_v1, resp_v2]) as mock_get:
+            first = checker2.check_binary_updates()
+            cached = checker2.check_binary_updates()
+            forced = checker2.check_binary_updates(force=True)
+
+        self.assertEqual(first["Version"], version.parse("3.1.0"))
+        self.assertEqual(cached["Version"], version.parse("3.1.0"))
+        self.assertEqual(forced["Version"], version.parse("3.2.0"))
+        self.assertEqual(mock_get.call_count, 2)
+
+    def test_commit_info_none_is_safe(self) -> None:
+        c = _make_constants("3.0.0")
+        c.commit_info = (None, None, None)
+        checker = updates.CheckBinaryUpdates(c)
+        self.assertTrue(checker.check_if_newer("3.0.0"))
+
+    def test_update_policy_helpers(self) -> None:
+        c = _make_constants()
+        with tempfile.TemporaryDirectory() as tmp:
+            settings = global_settings.GlobalEnviromentSettings(global_settings_folder=tmp)
+            self.assertTrue(updates.CheckBinaryUpdates.should_auto_check(c, settings=settings))
+
+            settings.write_property("IgnoreAppUpdates", True)
+            self.assertFalse(updates.CheckBinaryUpdates.should_auto_check(c, settings=settings))
+
+            settings.write_property("IgnoreAppUpdates", False)
+            c.patcher_version = "custom-dev"
+            self.assertFalse(updates.CheckBinaryUpdates.should_auto_check(c, settings=settings))
+
+            updates.CheckBinaryUpdates.skip_version(version.parse("3.1.0"), settings=settings)
+            self.assertTrue(updates.CheckBinaryUpdates.is_version_skipped("3.1.0", settings=settings))
+            self.assertFalse(updates.CheckBinaryUpdates.is_version_skipped("3.2.0", settings=settings))
+
+            updates.CheckBinaryUpdates.clear_skipped_version(settings=settings)
+            self.assertFalse(updates.CheckBinaryUpdates.is_version_skipped("3.1.0", settings=settings))
+
+
+class UpdatePanelTests(unittest.TestCase):
+    def _make_panel_stub(self, ocpbp: bool = False):
+        c = _make_constants(ocpbp=ocpbp)
+        tmp = tempfile.TemporaryDirectory()
+        c.current_path = Path(tmp.name)
+        c.payload_path = Path(tmp.name) / "payloads"
+        c.payload_path.mkdir(parents=True)
+
+        panel = gui_update.UpdatePanel.__new__(gui_update.UpdatePanel)
+        panel.constants = c
+        panel.app = mock.MagicMock()
+        panel.update_staging_dir = c.payload_path / "update_staging"
+        panel.downloaded_file_path = None
+        panel.pkg_download_path = None
+        panel._step_notice = None
+        panel.url = ""
+        panel.version_label = ""
+        panel.active_step = None
+        panel._set_step = mock.MagicMock()
+        panel._show_complete = mock.MagicMock()
+        panel._run_bg = lambda fn: fn()
+        return panel, tmp
+
+    def test_resolve_download_filename_and_extracted_pkg(self) -> None:
+        panel_std, tmp1 = self._make_panel_stub(ocpbp=False)
+        panel_ocpbp, tmp2 = self._make_panel_stub(ocpbp=True)
+        try:
+            self.assertEqual(
+                panel_std._resolve_download_filename("https://nightly.link/foo/OpenCore-Patcher.pkg.zip"),
+                "OpenCore-Patcher.pkg.zip",
+            )
+            self.assertEqual(
+                panel_ocpbp._resolve_download_filename("https://nightly.link/foo/OpenCore-Patcher-OCPBP.pkg.zip"),
+                "OpenCore-Patcher-OCPBP.pkg.zip",
+            )
+
+            staging_std = panel_std._prepare_staging_dir()
+            (staging_std / "__MACOSX").mkdir()
+            (staging_std / "__MACOSX" / "._OpenCore-Patcher.pkg").write_bytes(b"meta")
+            (staging_std / "OpenCore-Patcher.pkg").write_bytes(b"std")
+            (staging_std / "OpenCore-Patcher-OCPBP.pkg").write_bytes(b"ocpbp")
+            self.assertEqual(panel_std._resolve_extracted_pkg(staging_std).name, "OpenCore-Patcher.pkg")
+
+            staging_ocpbp = panel_ocpbp._prepare_staging_dir()
+            (staging_ocpbp / "OpenCore-Patcher-OCPBP.pkg").write_bytes(b"ocpbp")
+            (staging_ocpbp / "OpenCore-Patcher.pkg").write_bytes(b"std")
+            self.assertEqual(panel_ocpbp._resolve_extracted_pkg(staging_ocpbp).name, "OpenCore-Patcher-OCPBP.pkg")
+
+            staging_empty = panel_ocpbp._prepare_staging_dir()
+            self.assertIsNone(panel_ocpbp._resolve_extracted_pkg(staging_empty))
+        finally:
+            tmp1.cleanup()
+            tmp2.cleanup()
+
+    def test_start_returns_home_without_exit_on_download_cancel_and_errors(self) -> None:
+        panel, tmp = self._make_panel_stub()
+        try:
+            panel.url = "https://example.com/OpenCore-Patcher.pkg"
+            panel.version_label = "3.1.0"
+            panel.app.show_download.return_value = False
+
+            with mock.patch("opencore_legacy_patcher.wx_gui.gui_update.gui_support.IndeterminateProgressPanel"), \
+                 mock.patch("opencore_legacy_patcher.wx_gui.gui_update.network_handler.DownloadObject"), \
+                 mock.patch("opencore_legacy_patcher.wx_gui.gui_update.wx.MessageBox") as mock_msg, \
+                 mock.patch("opencore_legacy_patcher.wx_gui.gui_update.sys.exit", side_effect=AssertionError("must not exit")):
+                panel.start()
+
+            panel.app.set_busy.assert_any_call(True, "updating application")
+            panel.app.set_busy.assert_any_call(False)
+            panel.app.go_home.assert_called_once()
+            mock_msg.assert_not_called()
+
+            # Install cancelled by user -> shows notice on main thread and returns home
+            panel2, tmp2 = self._make_panel_stub()
+            try:
+                panel2.url = "https://example.com/OpenCore-Patcher.pkg"
+                panel2.version_label = "3.1.0"
+
+                def _fake_show_download(dl_obj, *args, **kwargs):
+                    panel2.downloaded_file_path.write_bytes(b"pkg")
+                    return True
+
+                panel2.app.show_download.side_effect = _fake_show_download
+                cancelled_proc = types.SimpleNamespace(returncode=1, stdout=b"", stderr=b"User cancelled.")
+
+                with mock.patch("opencore_legacy_patcher.wx_gui.gui_update.gui_support.IndeterminateProgressPanel"), \
+                     mock.patch("opencore_legacy_patcher.wx_gui.gui_update.network_handler.DownloadObject"), \
+                     mock.patch("opencore_legacy_patcher.wx_gui.gui_update.subprocess_wrapper.run_as_root", return_value=cancelled_proc), \
+                     mock.patch("opencore_legacy_patcher.wx_gui.gui_update.wx.Yield"), \
+                     mock.patch("opencore_legacy_patcher.wx_gui.gui_update.wx.MessageBox") as mock_msg2, \
+                     mock.patch("opencore_legacy_patcher.wx_gui.gui_update.sys.exit", side_effect=AssertionError("must not exit")):
+                    panel2.start()
+
+                mock_msg2.assert_called_once()
+                self.assertIn("User cancelled update", mock_msg2.call_args[0][0])
+                panel2.app.go_home.assert_called_once()
+            finally:
+                tmp2.cleanup()
+        finally:
+            tmp.cleanup()
+
+
+class FakeBook:
+    def __init__(self, home_panel) -> None:
+        self.pages = [(home_panel, "home")]
+        self.selection = 0
+        self.destroyed = []
+
+    def GetPageCount(self) -> int:
+        return len(self.pages)
+
+    def GetPage(self, idx: int):
+        return self.pages[idx][0]
+
+    def GetCurrentPage(self):
+        return self.pages[self.selection][0]
+
+    def GetSelection(self) -> int:
+        return self.selection
+
+    def SetSelection(self, idx: int) -> None:
+        self.selection = idx
+
+    def AddPage(self, page, name: str) -> None:
+        self.pages.append((page, name))
+
+    def FindPage(self, page) -> int:
+        for i, (p, _) in enumerate(self.pages):
+            if p is page:
+                return i
+        return -1
+
+    def RemovePage(self, idx: int) -> None:
+        self.pages.pop(idx)
+
+
+class FakePage:
+    def __init__(self) -> None:
+        self.destroyed = False
+
+    def Destroy(self) -> None:
+        self.destroyed = True
+
+
+class MainFrameLifecycleTests(unittest.TestCase):
+    def _make_frame_stub(self):
+        frame = gui_main_menu.MainFrame.__new__(gui_main_menu.MainFrame)
+        frame.constants = _make_constants()
+        frame.constants.update_stage = gui_support.AutoUpdateStages.INACTIVE
+        frame._busy_stack = []
+        frame._busy_reason = ""
+        frame._available_update_info = None
+        frame._manual_update_check_running = False
+        frame.home_panel = mock.MagicMock()
+        frame.book = FakeBook(frame.home_panel)
+        frame.Layout = mock.MagicMock()
+        return frame
+
+    def test_set_busy_stack_preserves_outer_lock(self) -> None:
+        frame = self._make_frame_stub()
+        frame.set_busy(True, "updating application")
+        frame.set_busy(True, "Downloading OpenCore")
+        self.assertEqual(frame._busy_reason, "Downloading OpenCore")
+        frame.set_busy(False)
+        self.assertEqual(frame._busy_reason, "updating application")
+        frame.set_busy(False)
+        self.assertEqual(frame._busy_reason, "")
+
+    def test_show_download_preserves_calling_page_and_restores_selection(self) -> None:
+        frame = self._make_frame_stub()
+        caller_page = FakePage()
+        frame.book.AddPage(caller_page, "update")
+        frame.book.SetSelection(1)
+
+        created_panels = []
+
+        class FakeDownloadPanel(FakePage):
+            def __init__(self, parent, **kwargs) -> None:
+                super().__init__()
+                self.kwargs = kwargs
+                created_panels.append(self)
+
+            def run(self) -> bool:
+                self.kwargs["app"].set_busy(True, "Downloading")
+                self.kwargs["app"].set_busy(False)
+                return True
+
+        frame.set_busy(True, "updating application")
+        with mock.patch("opencore_legacy_patcher.wx_gui.gui_main_menu.gui_download.DownloadPanel", FakeDownloadPanel):
+            ok = frame.show_download(object(), "OpenCore Patcher 3.1.0")
+
+        self.assertTrue(ok)
+        self.assertFalse(caller_page.destroyed)
+        self.assertEqual(frame.book.GetCurrentPage(), caller_page)
+        self.assertEqual(frame.book.GetPageCount(), 2)
+        self.assertTrue(created_panels[0].destroyed)
+        self.assertEqual(frame._busy_reason, "updating application")
+
+    def test_go_home_resets_update_stage(self) -> None:
+        frame = self._make_frame_stub()
+        frame.constants.update_stage = gui_support.AutoUpdateStages.INSTALLING
+        frame.book.AddPage(FakePage(), "build")
+        frame.book.SetSelection(1)
+        frame.go_home()
+        self.assertEqual(frame.constants.update_stage, gui_support.AutoUpdateStages.INACTIVE)
+        self.assertEqual(frame.book.GetSelection(), 0)
+        self.assertEqual(frame.book.GetPageCount(), 1)
+
+    def test_present_available_update_respects_active_view_and_busy_state(self) -> None:
+        frame = self._make_frame_stub()
+        frame.navigate = mock.MagicMock()
+        info = {
+            "Version": version.parse("3.1.0"),
+            "Link": "https://example.com/pkg",
+            "Github Link": "https://example.com/tag",
+            "Changelog": "notes",
+        }
+
+        # Active workflow page -> does not hijack, still updates Home badge
+        frame.book.AddPage(FakePage(), "build")
+        frame.book.SetSelection(1)
+        frame._present_available_update(info, manual=False)
+        frame.home_panel.set_available_update.assert_called_with(info)
+        frame.navigate.assert_not_called()
+
+        # On home and idle -> navigates to changelog
+        frame.book.SetSelection(0)
+        frame._present_available_update(info, manual=False)
+        frame.navigate.assert_called_once()
+
+    def test_manual_update_check_outcomes(self) -> None:
+        frame = self._make_frame_stub()
+        frame.navigate = mock.MagicMock()
+
+        # Special build notice
+        frame.constants.patcher_version = "custom"
+        with mock.patch("opencore_legacy_patcher.wx_gui.gui_main_menu.wx.MessageBox") as mock_msg:
+            frame.check_for_updates_manual()
+        mock_msg.assert_called_once()
+
+        # Error vs up-to-date
+        frame.constants.patcher_version = "3.0.0"
+        with mock.patch("opencore_legacy_patcher.wx_gui.gui_main_menu.wx.MessageBox") as mock_msg:
+            frame._on_manual_update_check_done(None, "HTTP 403")
+        self.assertIn("Unable to check", mock_msg.call_args[0][0])
+
+        with mock.patch("opencore_legacy_patcher.wx_gui.gui_main_menu.wx.MessageBox") as mock_msg:
+            frame._on_manual_update_check_done(None, None)
+        self.assertIn("up to date", mock_msg.call_args[0][0])
+
+
+class AutoPatchStartTests(unittest.TestCase):
+    def test_auto_patch_honors_ignore_and_skip_without_blocking_root_patch_checks(self) -> None:
+        c = _make_constants("3.0.0")
+        runner = auto_patch_start.StartAutomaticPatching(c)
+
+        # 1. IgnoreAppUpdates=True skips update check completely and continues to check_seal()
+        with mock.patch.object(updates.CheckBinaryUpdates, "should_auto_check", return_value=False), \
+             mock.patch.object(updates.CheckBinaryUpdates, "check_binary_updates", side_effect=AssertionError("should not check")), \
+             mock.patch("opencore_legacy_patcher.sys_patch.auto_patcher.start.utilities.check_seal", return_value=False), \
+             mock.patch.object(runner, "_determine_if_versions_match", return_value=False) as mock_ver:
+            runner.start_auto_patch()
+        mock_ver.assert_called_once()
+
+        # 2. Clicking "ignore" falls through to root-patch detection with newer-version note
+        info = {
+            "Version": version.parse("3.1.0"),
+            "Link": "https://example.com/pkg",
+            "Github Link": "https://example.com/tag",
+            "Changelog": "notes",
+        }
+        patches = {"Graphics: Intel Haswell": True, HardwarePatchsetValidation.PATCHING_NOT_POSSIBLE: False}
+        with mock.patch.object(updates.CheckBinaryUpdates, "should_auto_check", return_value=True), \
+             mock.patch.object(updates.CheckBinaryUpdates, "is_version_skipped", return_value=False), \
+             mock.patch.object(updates.CheckBinaryUpdates, "check_binary_updates", return_value=info), \
+             mock.patch.object(runner, "_prompt_update_dialog", return_value="ignore"), \
+             mock.patch("opencore_legacy_patcher.sys_patch.auto_patcher.start.utilities.check_seal", return_value=True), \
+             mock.patch("opencore_legacy_patcher.sys_patch.auto_patcher.start.HardwarePatchsetDetection", return_value=types.SimpleNamespace(device_properties=patches)), \
+             mock.patch("opencore_legacy_patcher.sys_patch.auto_patcher.start.subprocess.run", return_value=types.SimpleNamespace(returncode=1)) as mock_osa:
+            runner.start_auto_patch()
+
+        self.assertTrue(mock_osa.called)
+        self.assertIn("3.1.0 is available on GitHub", mock_osa.call_args[0][0][2])
+
+        # 3. Clicking "skip" persists skipped version and still falls through
+        with mock.patch.object(updates.CheckBinaryUpdates, "should_auto_check", return_value=True), \
+             mock.patch.object(updates.CheckBinaryUpdates, "is_version_skipped", return_value=False), \
+             mock.patch.object(updates.CheckBinaryUpdates, "check_binary_updates", return_value=info), \
+             mock.patch.object(updates.CheckBinaryUpdates, "skip_version") as mock_skip, \
+             mock.patch.object(runner, "_prompt_update_dialog", return_value="skip"), \
+             mock.patch("opencore_legacy_patcher.sys_patch.auto_patcher.start.utilities.check_seal", return_value=False), \
+             mock.patch.object(runner, "_determine_if_versions_match", return_value=False):
+            runner.start_auto_patch()
+        mock_skip.assert_called_once_with(info["Version"])
+
+        # 4. Clicking "update" launches UPDATE_APP and stops without root-patch checks
+        with mock.patch.object(updates.CheckBinaryUpdates, "should_auto_check", return_value=True), \
+             mock.patch.object(updates.CheckBinaryUpdates, "is_version_skipped", return_value=False), \
+             mock.patch.object(updates.CheckBinaryUpdates, "check_binary_updates", return_value=info), \
+             mock.patch.object(runner, "_prompt_update_dialog", return_value="update"), \
+             mock.patch("opencore_legacy_patcher.wx_gui.gui_entry.EntryPoint") as mock_entry, \
+             mock.patch("opencore_legacy_patcher.sys_patch.auto_patcher.start.utilities.check_seal", side_effect=AssertionError("should stop")):
+            runner.start_auto_patch()
+        mock_entry.return_value.start.assert_called_once()
+
+
+if __name__ == "__main__":
+    unittest.main()
