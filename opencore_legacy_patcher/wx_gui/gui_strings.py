@@ -108,6 +108,26 @@ SYS_PATCH = {
     "will_patch": "Applying the following patches:",
     "reverting_desc": "Reverting root volume to the last sealed APFS snapshot...",
     "no_new_reboot": "No new root patch updates are required.\n\nWould you like to reboot to apply your updated OpenCore build?",
+    "pending_update_title": "Pending macOS Update Detected",
+    "pending_update_msg": (
+        "Root patching cannot continue because a pending macOS update "
+        "({found_version} {found_build}) is staged over the current system "
+        "({expected_version} {expected_build}).\n\n"
+        "Would you like to clear the pending update so root patching can continue?\n\n"
+        "You can reinstall the macOS update later through System Settings."
+    ),
+    "pending_update_msg_generic": (
+        "Root patching cannot continue because a pending macOS update "
+        "is blocking the root volume.\n\n"
+        "Would you like to clear the pending update so root patching can continue?\n\n"
+        "You can reinstall the macOS update later through System Settings."
+    ),
+    "pending_update_clear_btn": "Clear Pending Update",
+    "pending_update_reboot_msg": (
+        "The pending macOS update was cleared and the root volume is scheduled "
+        "to revert on the next reboot.\n\n"
+        "Reboot now, then run Post-Install Root Patch again?"
+    ),
 }
 
 INSTALLER = {

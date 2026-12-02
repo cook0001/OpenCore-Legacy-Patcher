@@ -178,16 +178,27 @@ class arguments:
             sys.exit(exit_code)
 
 
+    @staticmethod
+    def _prompt_clear_pending_update(pending_info: sys_patch.PendingUpdateInfo) -> bool:
+        """
+        Prompt CLI user to clear a pending macOS update blocking root patching
+        """
+        print(f"\n[Pending Update] {pending_info.summary()}")
+        try:
+            answer = input("Clear the pending update so root patching can continue? [y/N]: ").strip().lower()
+        except (EOFError, KeyboardInterrupt):
+            return False
+        return answer in ("y", "yes")
+
+
     def _target_patch_handler(self) -> None:
         """
         Start offline root volume patching for --target_vol
         """
         target_vol = self.args.target_vol
         model = self.constants.custom_model or self.constants.computer.real_model
-        interactive = bool(
-            getattr(self.args, "interactive_unlock", False)
-            or (sys.stdin is not None and sys.stdin.isatty())
-        )
+        interactive_tty = bool(sys.stdin is not None and sys.stdin.isatty())
+        interactive = bool(getattr(self.args, "interactive_unlock", False) or interactive_tty)
         logging.info(f"Starting offline OCPBP target volume patching for: {target_vol}")
         patcher = sys_patch.PatchSysVolume(
             model,
@@ -197,6 +208,7 @@ class arguments:
             offline_assets_dir=self.constants.offline_assets_dir,
             passphrase=getattr(self.args, "passphrase", None),
             interactive_unlock=interactive,
+            pending_update_prompt=self._prompt_clear_pending_update if interactive_tty else None,
         )
         patcher.start_patch()
         if patcher.patch_set_dictionary != {} and not self.constants.root_patcher_succeeded:
@@ -269,7 +281,13 @@ class arguments:
                 utilities.block_os_updaters()
                 time.sleep(1)
         else:
-            sys_patch.PatchSysVolume(self.constants.custom_model or self.constants.computer.real_model, self.constants, None).start_patch()
+            interactive_tty = bool(sys.stdin is not None and sys.stdin.isatty())
+            sys_patch.PatchSysVolume(
+                self.constants.custom_model or self.constants.computer.real_model,
+                self.constants,
+                None,
+                pending_update_prompt=self._prompt_clear_pending_update if interactive_tty else None,
+            ).start_patch()
 
 
     def _sys_unpatch_handler(self) -> None:

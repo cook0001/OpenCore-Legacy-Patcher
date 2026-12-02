@@ -214,6 +214,12 @@ class OCPBPTerminalUI:
             return self.selected_target
         return self.action_select_target()
 
+    def _prompt_clear_pending_update(self, pending_info: sys_patch.PendingUpdateInfo) -> bool:
+        self._say("")
+        self._say(f"[WARNING] {pending_info.summary()}")
+        ans = self._ask("Clear the pending update so root patching can continue? [y/N]: ")
+        return ans.lower() in ("y", "yes")
+
     def _run_target_operation(self, unpatch: bool = False) -> bool:
         target = self._require_target()
         if target is None:
@@ -268,6 +274,7 @@ class OCPBPTerminalUI:
             offline_assets_dir=self.constants.offline_assets_dir,
             passphrase=self.target_passphrase,
             interactive_unlock=False,
+            pending_update_prompt=None if unpatch else self._prompt_clear_pending_update,
         )
         if unpatch:
             patcher.start_unpatch()
@@ -284,7 +291,11 @@ class OCPBPTerminalUI:
                     self.action_sync_esp()
             return True
 
-        self._say(f"[ERROR] Offline {op_name} did not complete cleanly.")
+        if getattr(patcher, "pending_update_requires_reboot", False):
+            self._say("[INFO] Pending update cleared; snapshot revert is scheduled for next reboot.")
+            self._say("[INFO] Please reboot and run root patching again.")
+        else:
+            self._say(f"[ERROR] Offline {op_name} did not complete cleanly.")
         return False
 
     def action_patch_target(self) -> bool:

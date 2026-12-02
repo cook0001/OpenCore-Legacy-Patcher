@@ -38,6 +38,7 @@ class SysPatchStartPanel(wx.Panel):
         self.patches = patches or {}
         self.action = action
         self.active_step: wx.Panel = None
+        self._pending_update_requires_reboot = False
 
         self.sizer = wx.BoxSizer(wx.VERTICAL)
         self.SetSizer(self.sizer)
@@ -168,8 +169,56 @@ class SysPatchStartPanel(wx.Panel):
         logging.info("Metallib installation complete")
         return True
 
+    def _prompt_clear_pending_update(self, pending_info: sys_patch.PendingUpdateInfo) -> bool:
+        if pending_info.found_version and pending_info.found_build:
+            msg = gui_strings.SYS_PATCH["pending_update_msg"].format(
+                found_version=pending_info.found_version,
+                found_build=pending_info.found_build,
+                expected_version=pending_info.expected_version,
+                expected_build=pending_info.expected_build,
+            )
+        else:
+            msg = gui_strings.SYS_PATCH["pending_update_msg_generic"]
+
+        if threading.current_thread() is threading.main_thread():
+            dlg = wx.MessageDialog(
+                self.app,
+                msg,
+                gui_strings.SYS_PATCH["pending_update_title"],
+                wx.YES_NO | wx.NO_DEFAULT | wx.ICON_WARNING,
+            )
+            dlg.SetYesNoLabels(gui_strings.SYS_PATCH["pending_update_clear_btn"], gui_strings.NAV["cancel"])
+            try:
+                return dlg.ShowModal() == wx.ID_YES
+            finally:
+                dlg.Destroy()
+
+        result = {"clear": False}
+        done = threading.Event()
+
+        def _show_dialog() -> None:
+            try:
+                dlg = wx.MessageDialog(
+                    self.app,
+                    msg,
+                    gui_strings.SYS_PATCH["pending_update_title"],
+                    wx.YES_NO | wx.NO_DEFAULT | wx.ICON_WARNING,
+                )
+                dlg.SetYesNoLabels(gui_strings.SYS_PATCH["pending_update_clear_btn"], gui_strings.NAV["cancel"])
+                try:
+                    result["clear"] = dlg.ShowModal() == wx.ID_YES
+                finally:
+                    dlg.Destroy()
+            finally:
+                done.set()
+
+        wx.CallAfter(_show_dialog)
+        done.wait()
+        return result["clear"]
+
     def start_root_patching(self) -> None:
         logging.info("Starting root patching")
+        self._pending_update_requires_reboot = False
         self.app.set_busy(True, "root patching")
         try:
             while gui_support.PayloadMount(self.constants, self.app).is_unpack_finished() is False:
@@ -204,7 +253,14 @@ class SysPatchStartPanel(wx.Panel):
             def _worker():
                 with gui_support.capture_logs(log_panel.text_box):
                     try:
-                        sys_patch.PatchSysVolume(self.constants.computer.real_model, self.constants, self.patches).start_patch()
+                        patcher = sys_patch.PatchSysVolume(
+                            self.constants.computer.real_model,
+                            self.constants,
+                            self.patches,
+                            pending_update_prompt=self._prompt_clear_pending_update,
+                        )
+                        patcher.start_patch()
+                        self._pending_update_requires_reboot = patcher.pending_update_requires_reboot
                     except Exception:
                         logging.error("An internal error occurred while running the Root Patcher:\n")
                         logging.error(traceback.format_exc())
@@ -249,6 +305,10 @@ class SysPatchStartPanel(wx.Panel):
 
     def _post_patch(self) -> None:
         if self.constants.root_patcher_succeeded is False:
+            if self._pending_update_requires_reboot is True:
+                gui_support.RestartHost(self.app).restart(
+                    message=gui_strings.SYS_PATCH["pending_update_reboot_msg"]
+                )
             return
 
         if self.constants.needs_to_open_preferences is False:
