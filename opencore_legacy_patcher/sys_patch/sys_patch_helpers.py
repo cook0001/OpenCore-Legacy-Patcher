@@ -654,25 +654,23 @@ class SysPatchHelpers:
         #   'chflags nouchg /private/var/folders/*/*/*/WindowServer'
 
 
-    def clear_broadwell_graphics_caches(
+    def clear_graphics_caches(
         self,
         target_data_mount: Optional[Union[str, Path]] = None,
     ) -> None:
         """
         Purge stale Metal shader and icon caches on the Data volume after patching
-        12.5 libigc.dylib for Broadwell.
+        Broadwell libigc.dylib or Metal 3802 drivers/shims.
 
-        AppleIntelBDWGraphicsMTLDriver's generateUUID256: hashes only hwCaps and its
-        compile timestamp, and Metal.framework keys MTLCompilerFSCache solely on that
-        UUID plus Metal's own timestamp. Patching libigc.dylib alone never invalidates
-        existing com.apple.metal shader caches or cached IconServices/Dock bitmaps.
+        Legacy MTLDriver UUIDs and Metal compiler caches on the Data volume are not
+        invalidated by APFS snapshot reversion or user-space shim updates alone.
         """
         data_root = (
             Path(target_data_mount)
             if (target_data_mount and str(target_data_mount) not in ("", "/"))
             else Path("/")
         )
-        logging.info("- Clearing Broadwell Metal shader and icon caches")
+        logging.info("- Clearing Metal shader and icon caches")
 
         var_folders = data_root / "private/var/folders"
         if var_folders.is_dir():
@@ -705,6 +703,8 @@ class SysPatchHelpers:
                 stdout=subprocess.PIPE,
                 stderr=subprocess.STDOUT,
             )
+
+    clear_broadwell_graphics_caches = clear_graphics_caches
 
 
     def install_rsr_repair_binary(

@@ -1367,5 +1367,253 @@ class AmdTahoeSelectorPatchTests(unittest.TestCase):
                 self.assertEqual(ws_mock.called, expect_disabled)
 
 
+class Metal3802AndKeplerPatchsetTests(unittest.TestCase):
+    @staticmethod
+    def _legacy_mbp113_manifest(oclp_version: str = "v2.5.1") -> dict:
+        return {
+            "OpenCore Legacy Patcher": oclp_version,
+            "PatcherSupportPkg": "v1.9.7",
+            "Metal 3802 Common": {
+                PatchType.MERGE_SYSTEM_VOLUME.value: {
+                    "/System/Library/Frameworks": {"Metal.framework": "12.5-3802-23"},
+                    "/System/Library/PrivateFrameworks": {
+                        "GPUCompiler.framework": "12.7.6-3802",
+                        "MTLCompiler.framework": "12.7.6-3802",
+                    },
+                },
+                PatchType.OVERWRITE_SYSTEM_VOLUME.value: {
+                    "/System/Library/Sandbox/Profiles": {"com.apple.mtlcompilerservice.sb": "12.5-3802"},
+                },
+            },
+            "Metal 3802 Common Extended": {
+                PatchType.MERGE_SYSTEM_VOLUME.value: {
+                    "/System/Library/Frameworks": {
+                        "CoreImage.framework": "14.0 Beta 3",
+                        "Metal.framework": "13.2.1-23",
+                    },
+                },
+            },
+        }
+
+    @staticmethod
+    def _slimmed_3802_manifest(oclp_version: str = "v3.0.0-rc.5-patchcraft") -> dict:
+        return {
+            "OpenCore Legacy Patcher": oclp_version,
+            "PatcherSupportPkg": "v2.0.9",
+            "Metal 3802 Common": {
+                PatchType.OVERWRITE_SYSTEM_VOLUME.value: {
+                    "/System/Library/Frameworks/Metal.framework/Versions/A/XPCServices": {
+                        "MTLCompilerService.xpc": "14.8.9-3802",
+                    },
+                },
+                PatchType.MERGE_SYSTEM_VOLUME.value: {
+                    "/System/Library/PrivateFrameworks/GPUCompiler.framework/Versions": {"3802": "12.7.6"},
+                    "/System/Library/PrivateFrameworks/MTLCompiler.framework/Versions": {"3802": "12.7.6"},
+                    "/System/Library/PrivateFrameworks/MTLCompiler.framework/Versions/3802/Libraries": {
+                        "libMTLCompilerRestore.dylib": "14.8.9-3802",
+                    },
+                },
+            },
+        }
+
+    def test_parse_oclp_release_version_handles_prerelease_and_fork_tags(self):
+        import packaging.version
+        from opencore_legacy_patcher.sys_patch.patchsets.base import BasePatchset
+
+        cases = (
+            ("v2.4.0", "2.4.0"),
+            ("v2.5.0", "2.5.0"),
+            ("v2.5.1", "2.5.1"),
+            ("v3.0.0", "3.0.0"),
+            ("v3.0.0n", "3.0.0"),
+            ("v3.0.0-rc.5", "3.0.0"),
+            ("v3.0.0-rc.5-patchcraft", "3.0.0"),
+            (None, None),
+            ("custom-dev-build", None),
+        )
+        for raw, expected in cases:
+            parsed = BasePatchset.parse_oclp_release_version(raw)
+            if expected is None:
+                self.assertIsNone(parsed, msg=raw)
+            else:
+                self.assertEqual(parsed, packaging.version.Version(expected), msg=raw)
+
+    def test_metal_3802_hardware_classes_wire_requires_unpatch(self):
+        from opencore_legacy_patcher.sys_patch.patchsets.hardware.graphics import (
+            intel_haswell,
+            intel_ivy_bridge,
+            nvidia_kepler,
+        )
+
+        host_c = _make_constants_for_host()
+        host_c.detected_os = os_data.os_data.sonoma.value
+        host_c.detected_os_version = "14.8.7"
+        host_c.detected_os_build = "23J520"
+
+        classes = (
+            intel_ivy_bridge.IntelIvyBridge,
+            intel_haswell.IntelHaswell,
+            nvidia_kepler.NvidiaKepler,
+        )
+        legacy_251 = self._legacy_mbp113_manifest("v2.5.1")
+        legacy_300_pre_slim = self._legacy_mbp113_manifest("v3.0.0-rc.4-patchcraft")
+        slimmed = self._slimmed_3802_manifest("v3.0.0-rc.5-patchcraft")
+
+        for cls in classes:
+            for xnu_major in (
+                os_data.os_data.ventura.value,
+                os_data.os_data.sonoma.value,
+                os_data.os_data.sequoia.value,
+                os_data.os_data.tahoe.value,
+            ):
+                hw = cls(xnu_major, 0, "23J520", host_c)
+                self.assertTrue(hw.requires_unpatch(legacy_251), msg=f"{cls.__name__} {xnu_major} v2.5.1")
+                self.assertTrue(hw.requires_unpatch(legacy_300_pre_slim), msg=f"{cls.__name__} {xnu_major} pre-slim")
+                self.assertFalse(hw.requires_unpatch(slimmed), msg=f"{cls.__name__} {xnu_major} slimmed")
+                self.assertFalse(hw.requires_unpatch({}), msg=f"{cls.__name__} {xnu_major} empty")
+
+            hw_monterey = cls(os_data.os_data.monterey.value, 6, "21G115", host_c)
+            self.assertFalse(hw_monterey.requires_unpatch(legacy_251), msg=f"{cls.__name__} monterey")
+
+    def test_detect_mbp113_sonoma_blocks_repatching_on_legacy_3802_and_includes_sandbox_profile(self):
+        igpu = device_probe.Intel(0x8086, 0x0D26, class_code=0x030000, name="IGPU")
+        dgpu = device_probe.NVIDIA(0x10DE, 0x0FE9, class_code=0x030000, name="GFX0")
+        wifi = device_probe.Broadcom(0x14E4, 0x43A0, class_code=0x028000, name="ARPT")
+
+        for label, manifest, expected_repatch_blocked in (
+            ("legacy_250", self._legacy_mbp113_manifest("v2.5.0"), True),
+            ("legacy_251", self._legacy_mbp113_manifest("v2.5.1"), True),
+            ("slimmed_300_rc", self._slimmed_3802_manifest("v3.0.0-rc.5-patchcraft"), False),
+        ):
+            with self.subTest(label=label), tempfile.TemporaryDirectory() as tmp:
+                sys_root = Path(tmp) / "TargetSys"
+                data_root = Path(tmp) / "TargetData"
+                data_root.mkdir(parents=True)
+                _write_plist(
+                    sys_root / "System/Library/CoreServices/SystemVersion.plist",
+                    {"ProductVersion": "14.8.7", "ProductBuildVersion": "23J520"},
+                )
+                _write_plist(
+                    sys_root / "System/Library/CoreServices/OpenCore-Legacy-Patcher.plist",
+                    manifest,
+                )
+
+                host_c = _make_constants_for_host("MacBookPro11,3", gpus=[igpu, dgpu])
+                host_c.detected_os = os_data.os_data.sonoma.value
+                host_c.detected_os_minor = 6
+                host_c.detected_os_build = "23J520"
+                host_c.detected_os_version = "14.8.7"
+                host_c.computer.wifi = wifi
+                host_c.computer.pcie_webcam = True
+
+                det = HardwarePatchsetDetection(
+                    host_c,
+                    xnu_major=os_data.os_data.sonoma.value,
+                    xnu_minor=6,
+                    os_build="23J520",
+                    os_version="14.8.7",
+                    target_root=sys_root,
+                    target_data=data_root,
+                )
+                self.assertEqual(
+                    det.device_properties[HardwarePatchsetValidation.REPATCHING_NOT_SUPPORTED],
+                    expected_repatch_blocked,
+                )
+                sandbox_profiles = det.patches["Nvidia Kepler"][PatchType.OVERWRITE_SYSTEM_VOLUME].get(
+                    "/System/Library/Sandbox/Profiles",
+                    {},
+                )
+                self.assertEqual(sandbox_profiles.get("nsattributedstringagent.sb"), "26.0-25G229")
+
+    def test_kepler_sandbox_profile_gated_to_sonoma_plus(self):
+        from opencore_legacy_patcher.sys_patch.patchsets.hardware.graphics import nvidia_kepler
+
+        dgpu = device_probe.NVIDIA(0x10DE, 0x0FE9, class_code=0x030000, name="GFX0")
+        for xnu_major, xnu_minor, expect_sandbox in (
+            (os_data.os_data.monterey.value, 6, False),
+            (os_data.os_data.ventura.value, 7, False),
+            (os_data.os_data.sonoma.value, 6, True),
+            (os_data.os_data.sequoia.value, 5, True),
+            (os_data.os_data.tahoe.value, 7, True),
+        ):
+            host_c = _make_constants_for_host("MacBookPro11,3", gpus=[dgpu])
+            host_c.detected_os = xnu_major
+            hw = nvidia_kepler.NvidiaKepler(xnu_major, xnu_minor, "23J520", host_c)
+            ow = hw.patches()["Nvidia Kepler"][PatchType.OVERWRITE_SYSTEM_VOLUME]
+            if expect_sandbox:
+                self.assertIn("/System/Library/Sandbox/Profiles", ow, msg=xnu_major)
+                self.assertEqual(ow["/System/Library/Sandbox/Profiles"]["nsattributedstringagent.sb"], "26.0-25G229")
+            else:
+                self.assertNotIn("/System/Library/Sandbox/Profiles", ow, msg=xnu_major)
+
+    def test_wireless_requires_unpatch_handles_prerelease_and_versions(self):
+        from opencore_legacy_patcher.sys_patch.patchsets.hardware.networking import (
+            legacy_wireless,
+            modern_wireless,
+        )
+
+        host_c = _make_constants_for_host()
+        for cls in (modern_wireless.ModernWireless, legacy_wireless.LegacyWireless):
+            hw = cls(os_data.os_data.sonoma.value, 6, "23J520", host_c)
+            self.assertTrue(hw.requires_unpatch({"OpenCore Legacy Patcher": "v2.4.0"}))
+            self.assertFalse(hw.requires_unpatch({"OpenCore Legacy Patcher": "v2.5.1"}))
+            self.assertFalse(hw.requires_unpatch({"OpenCore Legacy Patcher": "v3.0.0-rc.5-patchcraft"}))
+            self.assertFalse(hw.requires_unpatch({}))
+
+    def test_execute_patchset_clears_graphics_caches_for_metal_3802(self):
+        host_c = _make_constants_for_host()
+        host_c.detected_os = os_data.os_data.sonoma.value
+        host_c.detected_os_version = "14.8.7"
+        host_c.detected_os_build = "23J520"
+        with (
+            mock.patch("opencore_legacy_patcher.sys_patch.sys_patch.utilities.check_if_root_is_apfs_snapshot", return_value=False),
+            mock.patch("opencore_legacy_patcher.sys_patch.sys_patch.kernelcache.KernelCacheSupport"),
+            mock.patch("opencore_legacy_patcher.sys_patch.sys_patch.install_new_file"),
+            mock.patch.object(sys_patch.PatchSysVolume, "_preflight_checks", side_effect=lambda p, _s: p),
+            mock.patch.object(sys_patch.PatchSysVolume, "_write_patchset"),
+            mock.patch("opencore_legacy_patcher.sys_patch.sys_patch.sys_patch_helpers.SysPatchHelpers.clear_graphics_caches") as cache_mock,
+        ):
+            psv = sys_patch.PatchSysVolume(
+                "MacBookPro11,3",
+                host_c,
+                hardware_details={
+                    HardwarePatchsetSettings.KERNEL_DEBUG_KIT_REQUIRED: False,
+                    HardwarePatchsetSettings.METALLIB_SUPPORT_PKG_REQUIRED: False,
+                },
+            )
+            psv._execute_patchset({"Metal 3802 Common": {}})
+            self.assertEqual(cache_mock.call_count, 1)
+
+    def test_clean_auxiliary_kc_logs_failed_stale_kext_relocation(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            data_root = Path(tmp) / "TargetData"
+            stale_kext = data_root / "Library/Extensions/AppleMobileDevice.kext"
+            stale_kext.mkdir(parents=True)
+            old_ts = 1553000000  # 2019-03-19
+            os.utime(stale_kext, (old_ts, old_ts))
+
+            kc = KernelCacheSupport(
+                mount_location_data=str(data_root),
+                detected_os=os_data.os_data.sonoma.value,
+                skip_root_kmutil_requirement=True,
+                mount_location=str(Path(tmp) / "TargetSys"),
+            )
+            fail_proc = subprocess.CompletedProcess(["/bin/mv"], 1, b"Operation not permitted\n")
+            with (
+                mock.patch(
+                    "opencore_legacy_patcher.sys_patch.kernelcache.kernel_collection.support.subprocess_wrapper.run_as_root",
+                    return_value=fail_proc,
+                ),
+                mock.patch(
+                    "opencore_legacy_patcher.sys_patch.kernelcache.kernel_collection.support.subprocess_wrapper.log",
+                ) as log_mock,
+                self.assertLogs(level="INFO") as cm,
+            ):
+                kc.clean_auxiliary_kc()
+
+            self.assertTrue(any("Failed to relocate AppleMobileDevice.kext" in line for line in cm.output))
+            log_mock.assert_called_once_with(fail_proc)
+
+
 if __name__ == "__main__":
     unittest.main()

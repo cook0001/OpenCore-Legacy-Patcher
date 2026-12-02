@@ -103,7 +103,7 @@ class NvidiaKepler(BaseHardware):
                         "/System/Library/Sandbox/Profiles": {
                             "nsattributedstringagent.sb": "26.0-25G229",
                         },
-                    } if self._xnu_major >= os_data.sequoia.value else {}), # readd missing properties to fix nsattributedstringagent crashing
+                    } if self._xnu_major >= os_data.sonoma.value else {}), # readd missing properties to fix nsattributedstringagent crashing
                     "/System/Library/Extensions": {
                         "GeForce.kext":            self._resolve_kepler_geforce_framebuffers(),
                         "NVDAGF100Hal.kext":       "12.0 Beta 6",
@@ -137,3 +137,7 @@ class NvidiaKepler(BaseHardware):
             **MontereyOpenCL(self._xnu_major, self._xnu_minor, self._constants.detected_os_version).patches(),
             **self._model_specific_patches(),
         }
+
+
+    def requires_unpatch(self, oclp_plist: dict) -> bool:
+        return LegacyMetal3802(self._xnu_major, self._xnu_minor, self._constants.detected_os_version).requires_unpatch(oclp_plist)

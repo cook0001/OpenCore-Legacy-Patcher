@@ -2,7 +2,11 @@
 base.py: Base class for all patch sets
 """
 
+import re
+import packaging.version
+
 from enum import StrEnum
+from typing import Optional
 
 
 class PatchType(StrEnum):
@@ -35,3 +39,12 @@ class BasePatchset:
         self.macOS_14_4:    float = 23.4
         self.macOS_15_2:    float = 24.2
         self.macOS_15_3:    float = 24.3
+
+    @staticmethod
+    def parse_oclp_release_version(version_str: object) -> Optional[packaging.version.Version]:
+        if not isinstance(version_str, str):
+            return None
+        match = re.match(r"^v?(\d+(?:\.\d+)*)", version_str.strip())
+        if not match:
+            return None
+        return packaging.version.Version(match.group(1))

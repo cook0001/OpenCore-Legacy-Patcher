@@ -646,8 +646,8 @@ class PatchSysVolume:
                 detected_os=self._target_os,
             )
 
-        if "Intel Broadwell" in required_patches:
-            helpers.clear_broadwell_graphics_caches(
+        if "Intel Broadwell" in required_patches or "Metal 3802 Common" in required_patches:
+            helpers.clear_graphics_caches(
                 target_data_mount=self.mount_location_data if self.is_offline_target else None,
             )
 

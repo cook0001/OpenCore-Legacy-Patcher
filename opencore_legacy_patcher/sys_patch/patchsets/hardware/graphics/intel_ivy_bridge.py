@@ -117,3 +117,7 @@ class IntelIvyBridge(BaseHardware):
             **MontereyWebKit(self._xnu_major, self._xnu_minor, self._os_build).patches(),
             **self._model_specific_patches(),
         }
+
+
+    def requires_unpatch(self, oclp_plist: dict) -> bool:
+        return LegacyMetal3802(self._xnu_major, self._xnu_minor, self._constants.detected_os_version).requires_unpatch(oclp_plist)

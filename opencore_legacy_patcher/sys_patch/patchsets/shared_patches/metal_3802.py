@@ -25,15 +25,21 @@ class LegacyMetal3802(BaseSharedPatchSet):
     
 
     def requires_unpatch(self, oclp_plist: dict) -> bool:
-        if not oclp_plist.keys():
-             return False
-         
-        installed_version = packaging.version.parse(oclp_plist["OpenCore Legacy Patcher"])
+        if not self._os_requires_patches() or not oclp_plist:
+            return False
 
-        if installed_version < packaging.version.parse("3.0.0"): 
+        if any(key in oclp_plist for key in ("Metal 3802 Common Extended", "Metal 3802 .metallibs", "Metal 3802 .metallibs Tahoe")):
             return True
 
-        if "Metal 3802 .metallibs Tahoe" in oclp_plist:
+        common = oclp_plist.get("Metal 3802 Common")
+        if isinstance(common, dict):
+            merged_frameworks = common.get(PatchType.MERGE_SYSTEM_VOLUME, {}).get("/System/Library/Frameworks", {})
+            xpc_overwrites = common.get(PatchType.OVERWRITE_SYSTEM_VOLUME, {}).get("/System/Library/Frameworks/Metal.framework/Versions/A/XPCServices", {})
+            if "Metal.framework" in merged_frameworks or "MTLCompilerService.xpc" not in xpc_overwrites:
+                return True
+
+        installed_version = self.parse_oclp_release_version(oclp_plist.get("OpenCore Legacy Patcher"))
+        if installed_version is not None and installed_version < packaging.version.Version("3.0.0"):
             return True
 
         return False

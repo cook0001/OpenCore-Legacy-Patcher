@@ -56,15 +56,11 @@ class ModernWireless(BaseHardware):
 
 
     def requires_unpatch(self, oclp_plist: dict) -> bool:
-        if not oclp_plist.keys():
-             return False
-         
-        installed_version = packaging.version.parse(oclp_plist["OpenCore Legacy Patcher"])
+        if not oclp_plist:
+            return False
 
-        if installed_version <= packaging.version.parse("2.4.0"): 
-            return True
-
-        return False
+        installed_version = self.parse_oclp_release_version(oclp_plist.get("OpenCore Legacy Patcher"))
+        return bool(installed_version is not None and installed_version <= packaging.version.Version("2.4.0"))
 
 
     def _patches_modern_wireless_common_extended(self) -> dict:
@@ -124,5 +120,3 @@ class ModernWireless(BaseHardware):
             **self._patches_modern_wireless_common(),
             **self._patches_modern_wireless_common_extended(),
         }
-
-        return _base

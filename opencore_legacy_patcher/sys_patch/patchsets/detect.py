@@ -295,10 +295,10 @@ class HardwarePatchsetDetection:
         try:
             with oclp_patch_path.open("rb") as patch_file:
                 oclp_plist = plistlib.load(patch_file)
-            installed_version = packaging.version.parse(oclp_plist["OpenCore Legacy Patcher"])
         except Exception:
             return False
 
+        installed_version = oclp_plist.get("OpenCore Legacy Patcher", "unknown")
         for hardware in present_hardware:
             if hardware.requires_unpatch(oclp_plist):
                 logging.error(f"{hardware.name()} patches installed by OCLP {installed_version} require unpatching before repatching")

@@ -4,6 +4,7 @@ support.py: Kernel Cache support functions
 
 import logging
 import plistlib
+import subprocess
 
 from pathlib  import Path
 from datetime import datetime
@@ -178,8 +179,13 @@ class KernelCacheSupport:
                     relocated_file = relocation_path / file.name
                     if relocated_file.exists():
                         subprocess_wrapper.run_as_root(["/bin/rm", "-Rf", str(relocated_file)])
-                    subprocess_wrapper.run_as_root(["/bin/mv", str(file), str(relocation_path)])
-            except:
-                # Some users have the most cursed /L*/E* folders
-                # ex. Symlinks pointing to symlinks pointing to dead files
-                pass
+                    result = subprocess_wrapper.run_as_root(
+                        ["/bin/mv", str(file), str(relocation_path)],
+                        stdout=subprocess.PIPE,
+                        stderr=subprocess.STDOUT,
+                    )
+                    if result.returncode != 0:
+                        logging.info(f"  - Failed to relocate {file.name}")
+                        subprocess_wrapper.log(result)
+            except Exception as e:
+                logging.info(f"  - Failed to inspect {file.name}: {e}")
