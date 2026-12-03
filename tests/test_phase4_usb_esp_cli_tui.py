@@ -9,95 +9,13 @@ import unittest
 from pathlib import Path
 from unittest import mock
 
-
-def _install_linux_stubs_if_needed() -> None:
-    if sys.platform == "darwin":
-        return
-
-    if "objc" not in sys.modules:
-        objc = types.ModuleType("objc")
-        objc.loadBundleFunctions = lambda *args, **kwargs: None
-        objc.loadBundleVariables = lambda *args, **kwargs: None
-        sys.modules["objc"] = objc
-
-    if "CoreFoundation" not in sys.modules:
-        cf = types.ModuleType("CoreFoundation")
-        cf.kCFAllocatorDefault = None
-        cf.kCFPreferencesAnyHost = None
-        cf.kCFPreferencesAnyUser = None
-        cf.CFPreferencesCopyValue = lambda *args, **kwargs: None
-        cf.CFRelease = lambda *args, **kwargs: None
-        sys.modules["CoreFoundation"] = cf
-
-    if "Foundation" not in sys.modules:
-        foundation = types.ModuleType("Foundation")
-        foundation.NSBundle = type(
-            "NSBundle",
-            (),
-            {
-                "bundleWithPath_": classmethod(lambda cls, path: None),
-                "bundleWithIdentifier_": classmethod(lambda cls, ident: None),
-            },
-        )
-        foundation.NSUserDefaults = type(
-            "NSUserDefaults",
-            (),
-            {"standardUserDefaults": classmethod(lambda cls: types.SimpleNamespace(dictionaryRepresentation=lambda: {}))},
-        )
-        sys.modules["Foundation"] = foundation
-
-    if "PyObjCTools" not in sys.modules:
-        pyobjctools = types.ModuleType("PyObjCTools")
-        conversion = types.ModuleType("PyObjCTools.Conversion")
-        conversion.propertyListFromPythonCollection = lambda x: x
-        conversion.pythonCollectionFromPropertyList = lambda x: x
-        pyobjctools.Conversion = conversion
-        sys.modules["PyObjCTools"] = pyobjctools
-        sys.modules["PyObjCTools.Conversion"] = conversion
-
-    if "py_sip_xnu" not in sys.modules:
-        py_sip_xnu = types.ModuleType("py_sip_xnu")
-
-        class _SipXnu:
-            def __init__(self, *args, **kwargs):
-                pass
-
-            def get_sip_status(self):
-                return types.SimpleNamespace(value=0x803, can_edit_root=True, can_load_arbitrary_kexts=True)
-
-        py_sip_xnu.SipXnu = _SipXnu
-        sys.modules["py_sip_xnu"] = py_sip_xnu
-
-    if "requests" not in sys.modules:
-        requests = types.ModuleType("requests")
-        exceptions = types.ModuleType("requests.exceptions")
-
-        class RequestException(Exception):
-            pass
-
-        exceptions.RequestException = RequestException
-        exceptions.Timeout = RequestException
-        exceptions.ConnectionError = RequestException
-        exceptions.HTTPError = RequestException
-        requests.exceptions = exceptions
-        requests.RequestException = RequestException
-        requests.Response = type("Response", (), {"status_code": 200, "content": b"", "text": "", "headers": {}, "json": lambda self: {}})
-        requests.Session = type(
-            "Session",
-            (),
-            {
-                "get": lambda self, *a, **kw: requests.Response(),
-                "head": lambda self, *a, **kw: requests.Response(),
-                "mount": lambda self, *a, **kw: None,
-            },
-        )
-        requests.get = lambda *args, **kwargs: requests.Response()
-        requests.head = lambda *args, **kwargs: requests.Response()
-        sys.modules["requests"] = requests
-        sys.modules["requests.exceptions"] = exceptions
+try:
+    from tests._linux_stubs import install_linux_stubs_if_needed
+except ModuleNotFoundError:
+    from _linux_stubs import install_linux_stubs_if_needed
 
 
-_install_linux_stubs_if_needed()
+install_linux_stubs_if_needed()
 
 from opencore_legacy_patcher import application_entry, constants
 from opencore_legacy_patcher.ocpbp import esp_sync, tui

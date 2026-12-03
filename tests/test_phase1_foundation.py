@@ -12,90 +12,13 @@ from pathlib import Path
 from unittest import mock
 
 
-def _install_linux_stubs_if_needed() -> dict[str, types.ModuleType]:
-    """
-    Provide minimal stubs for macOS-only or optional third-party modules
-    when running unit tests on non-macOS hosts.
-    """
-    added: dict[str, types.ModuleType] = {}
-
-    def _ensure_stub(name: str, setup=None) -> types.ModuleType:
-        if name in sys.modules:
-            return sys.modules[name]
-        try:
-            return importlib.import_module(name)
-        except ImportError:
-            mod = types.ModuleType(name)
-            if setup:
-                setup(mod)
-            sys.modules[name] = mod
-            added[name] = mod
-            return mod
-
-    def _setup_objc(mod: types.ModuleType) -> None:
-        mod.loadBundleFunctions = lambda *args, **kwargs: None
-        mod.loadBundleVariables = lambda *args, **kwargs: None
-
-    def _setup_cf(mod: types.ModuleType) -> None:
-        mod.CFRelease = lambda *args, **kwargs: None
-        mod.kCFAllocatorDefault = object()
-
-    def _setup_foundation(mod: types.ModuleType) -> None:
-        class _NSBundle:
-            @staticmethod
-            def bundleWithIdentifier_(_identifier: str):
-                return object()
-
-        mod.NSBundle = _NSBundle
-
-    def _setup_pyobjc_tools(mod: types.ModuleType) -> None:
-        conv = types.ModuleType("PyObjCTools.Conversion")
-        conv.pythonCollectionFromPropertyList = lambda x: x
-        conv.propertyListFromPythonCollection = lambda x: x
-        mod.Conversion = conv
-        sys.modules["PyObjCTools.Conversion"] = conv
-        added["PyObjCTools.Conversion"] = conv
-
-    def _setup_sip(mod: types.ModuleType) -> None:
-        class _SipXnu:
-            def get_sip_status(self):
-                return types.SimpleNamespace(value=0)
-
-        mod.SipXnu = _SipXnu
-
-    def _setup_requests(mod: types.ModuleType) -> None:
-        class _RequestException(Exception):
-            pass
-
-        class _Session:
-            pass
-
-        class _Response:
-            pass
-
-        exceptions = types.ModuleType("requests.exceptions")
-        exceptions.Timeout = _RequestException
-        exceptions.TooManyRedirects = _RequestException
-        exceptions.ConnectionError = _RequestException
-        exceptions.HTTPError = _RequestException
-        mod.exceptions = exceptions
-        mod.Session = _Session
-        mod.Response = _Response
-        mod.get = lambda *args, **kwargs: None
-        mod.head = lambda *args, **kwargs: None
-        sys.modules["requests.exceptions"] = exceptions
-        added["requests.exceptions"] = exceptions
-
-    _ensure_stub("objc", _setup_objc)
-    _ensure_stub("CoreFoundation", _setup_cf)
-    _ensure_stub("Foundation", _setup_foundation)
-    _ensure_stub("PyObjCTools", _setup_pyobjc_tools)
-    _ensure_stub("py_sip_xnu", _setup_sip)
-    _ensure_stub("requests", _setup_requests)
-    return added
+try:
+    from tests._linux_stubs import install_linux_stubs_if_needed
+except ModuleNotFoundError:
+    from _linux_stubs import install_linux_stubs_if_needed
 
 
-_STUBS = _install_linux_stubs_if_needed()
+_STUBS = install_linux_stubs_if_needed()
 
 from opencore_legacy_patcher import constants
 from opencore_legacy_patcher.detections import device_probe
@@ -127,36 +50,8 @@ class _BlockGuiImports:
 sys.meta_path.insert(0, _BlockGuiImports())
 sys.path.insert(0, {repo_root!r})
 
-def _stub_if_missing(name, attrs=None):
-    try:
-        importlib.import_module(name)
-    except ImportError:
-        mod = types.ModuleType(name)
-        for k, v in (attrs or {{}}).items():
-            setattr(mod, k, v)
-        sys.modules[name] = mod
-
-_stub_if_missing("objc", {{"loadBundleFunctions": lambda *a, **kw: None, "loadBundleVariables": lambda *a, **kw: None}})
-_stub_if_missing("CoreFoundation", {{"CFRelease": lambda *a, **kw: None, "kCFAllocatorDefault": object()}})
-_stub_if_missing("Foundation", {{"NSBundle": type("NSBundle", (), {{"bundleWithIdentifier_": staticmethod(lambda _: object())}})}})
-_conv = types.ModuleType("PyObjCTools.Conversion")
-_conv.pythonCollectionFromPropertyList = lambda x: x
-_conv.propertyListFromPythonCollection = lambda x: x
-_stub_if_missing("PyObjCTools", {{"Conversion": _conv}})
-if "PyObjCTools.Conversion" not in sys.modules:
-    sys.modules["PyObjCTools.Conversion"] = _conv
-_stub_if_missing("py_sip_xnu", {{"SipXnu": type("SipXnu", (), {{"get_sip_status": lambda self: types.SimpleNamespace(value=0)}})}})
-
-class _ReqExc(Exception):
-    pass
-_req_exc = types.ModuleType("requests.exceptions")
-_req_exc.Timeout = _ReqExc
-_req_exc.TooManyRedirects = _ReqExc
-_req_exc.ConnectionError = _ReqExc
-_req_exc.HTTPError = _ReqExc
-_stub_if_missing("requests", {{"Session": object, "Response": object, "exceptions": _req_exc, "get": lambda *a, **kw: None, "head": lambda *a, **kw: None}})
-if "requests.exceptions" not in sys.modules:
-    sys.modules["requests.exceptions"] = _req_exc
+from tests._linux_stubs import install_linux_stubs_if_needed
+install_linux_stubs_if_needed()
 
 modules = [
     "opencore_legacy_patcher.constants",

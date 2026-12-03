@@ -9,6 +9,9 @@ on:
   release:
     types: [published, prereleased]
 
+permissions:
+  contents: read
+
 jobs:
   unit-tests:
     name: Unit Tests (Linux)

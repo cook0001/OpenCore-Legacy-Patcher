@@ -1,0 +1,160 @@
+import importlib
+import sys
+import types
+
+
+def install_linux_stubs_if_needed(include_packaging_stubs: bool = False) -> dict[str, types.ModuleType]:
+    """Install minimal stubs for macOS-only or absent optional dependencies."""
+    added: dict[str, types.ModuleType] = {}
+
+    def _ensure_stub(name: str, setup=None) -> types.ModuleType:
+        if name in sys.modules:
+            return sys.modules[name]
+        try:
+            return importlib.import_module(name)
+        except ImportError:
+            mod = types.ModuleType(name)
+            if setup:
+                setup(mod)
+            sys.modules[name] = mod
+            added[name] = mod
+            return mod
+
+    def _setup_objc(mod: types.ModuleType) -> None:
+        mod.loadBundleFunctions = lambda *args, **kwargs: None
+        mod.loadBundleVariables = lambda *args, **kwargs: None
+
+    def _setup_cf(mod: types.ModuleType) -> None:
+        mod.kCFAllocatorDefault = None
+        mod.kCFPreferencesAnyHost = None
+        mod.kCFPreferencesAnyUser = None
+        mod.CFPreferencesCopyValue = lambda *args, **kwargs: None
+        mod.CFRelease = lambda *args, **kwargs: None
+
+    def _setup_foundation(mod: types.ModuleType) -> None:
+        mod.NSBundle = type(
+            "NSBundle",
+            (),
+            {
+                "bundleWithPath_": classmethod(lambda cls, path: None),
+                "bundleWithIdentifier_": classmethod(lambda cls, ident: None),
+            },
+        )
+        mod.NSUserDefaults = type(
+            "NSUserDefaults",
+            (),
+            {"standardUserDefaults": classmethod(lambda cls: types.SimpleNamespace(dictionaryRepresentation=lambda: {}))},
+        )
+
+    def _setup_pyobjc_tools(mod: types.ModuleType) -> None:
+        mod.__path__ = []
+        conversion = types.ModuleType("PyObjCTools.Conversion")
+        conversion.propertyListFromPythonCollection = lambda x: x
+        conversion.pythonCollectionFromPropertyList = lambda x: x
+        mod.Conversion = conversion
+        sys.modules["PyObjCTools.Conversion"] = conversion
+        added["PyObjCTools.Conversion"] = conversion
+
+    def _setup_sip(mod: types.ModuleType) -> None:
+        class _SipXnu:
+            def __init__(self, *args, **kwargs):
+                pass
+
+            def get_sip_status(self):
+                return types.SimpleNamespace(value=0, can_edit_root=True, can_load_arbitrary_kexts=True)
+
+        mod.SipXnu = _SipXnu
+
+    def _setup_requests(mod: types.ModuleType) -> None:
+        mod.__path__ = []
+
+        class RequestException(Exception):
+            pass
+
+        exceptions = types.ModuleType("requests.exceptions")
+        exceptions.RequestException = RequestException
+        exceptions.Timeout = RequestException
+        exceptions.TooManyRedirects = RequestException
+        exceptions.ConnectionError = RequestException
+        exceptions.HTTPError = RequestException
+
+        adapters = types.ModuleType("requests.adapters")
+
+        class HTTPAdapter:
+            def __init__(self, *args, **kwargs):
+                pass
+
+        adapters.HTTPAdapter = HTTPAdapter
+
+        response_cls = type(
+            "Response",
+            (),
+            {"status_code": 200, "content": b"", "text": "", "headers": {}, "json": lambda self: {}},
+        )
+        session_cls = type(
+            "Session",
+            (),
+            {
+                "get": lambda self, *a, **kw: response_cls(),
+                "head": lambda self, *a, **kw: response_cls(),
+                "mount": lambda self, *a, **kw: None,
+                "close": lambda self: None,
+            },
+        )
+
+        mod.exceptions = exceptions
+        mod.adapters = adapters
+        mod.RequestException = RequestException
+        mod.Response = response_cls
+        mod.Session = session_cls
+        mod.get = lambda *args, **kwargs: response_cls()
+        mod.head = lambda *args, **kwargs: response_cls()
+        sys.modules["requests.exceptions"] = exceptions
+        sys.modules["requests.adapters"] = adapters
+        added["requests.exceptions"] = exceptions
+        added["requests.adapters"] = adapters
+
+    def _setup_urllib3(mod: types.ModuleType) -> None:
+        mod.__path__ = []
+        util_mod = types.ModuleType("urllib3.util")
+        util_mod.__path__ = []
+        retry_mod = types.ModuleType("urllib3.util.retry")
+
+        class Retry:
+            def __init__(self, *args, **kwargs):
+                pass
+
+        retry_mod.Retry = Retry
+        util_mod.retry = retry_mod
+        mod.util = util_mod
+        sys.modules["urllib3.util"] = util_mod
+        sys.modules["urllib3.util.retry"] = retry_mod
+        added["urllib3.util"] = util_mod
+        added["urllib3.util.retry"] = retry_mod
+
+    _ensure_stub("objc", _setup_objc)
+    _ensure_stub("CoreFoundation", _setup_cf)
+    _ensure_stub("Foundation", _setup_foundation)
+    _ensure_stub("PyObjCTools", _setup_pyobjc_tools)
+    _ensure_stub("py_sip_xnu", _setup_sip)
+    _ensure_stub("requests", _setup_requests)
+    _ensure_stub("urllib3", _setup_urllib3)
+
+    if include_packaging_stubs:
+        def _setup_macos_pkg_builder(mod: types.ModuleType) -> None:
+            mod.__path__ = []
+            mpb_utils = types.ModuleType("macos_pkg_builder.utilities")
+            mpb_utils.__path__ = []
+            mpb_signing = types.ModuleType("macos_pkg_builder.utilities.signing")
+            mpb_utils.signing = mpb_signing
+            mod.utilities = mpb_utils
+            sys.modules["macos_pkg_builder.utilities"] = mpb_utils
+            sys.modules["macos_pkg_builder.utilities.signing"] = mpb_signing
+            added["macos_pkg_builder.utilities"] = mpb_utils
+            added["macos_pkg_builder.utilities.signing"] = mpb_signing
+
+        _ensure_stub("macos_pkg_builder", _setup_macos_pkg_builder)
+        _ensure_stub("mac_signing_buddy")
+        _ensure_stub("applescript")
+
+    return added
