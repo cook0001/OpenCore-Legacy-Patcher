@@ -9,6 +9,14 @@ import unittest
 from pathlib import Path
 from unittest import mock
 
+try:
+    from tests._linux_stubs import install_linux_stubs_if_needed, install_wx_stubs_if_needed
+except ModuleNotFoundError:
+    from _linux_stubs import install_linux_stubs_if_needed, install_wx_stubs_if_needed
+
+install_linux_stubs_if_needed()
+install_wx_stubs_if_needed()
+
 from opencore_legacy_patcher import constants
 from opencore_legacy_patcher.datasets import os_data
 from opencore_legacy_patcher.ocpbp import tui

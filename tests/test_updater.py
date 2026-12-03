@@ -7,6 +7,14 @@ from unittest import mock
 import requests
 from packaging import version
 
+try:
+    from tests._linux_stubs import install_linux_stubs_if_needed, install_wx_stubs_if_needed
+except ModuleNotFoundError:
+    from _linux_stubs import install_linux_stubs_if_needed, install_wx_stubs_if_needed
+
+install_linux_stubs_if_needed()
+install_wx_stubs_if_needed()
+
 from opencore_legacy_patcher import constants
 from opencore_legacy_patcher.support import global_settings, updates
 from opencore_legacy_patcher.sys_patch.auto_patcher import start as auto_patch_start

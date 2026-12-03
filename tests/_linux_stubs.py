@@ -3,6 +3,97 @@ import sys
 import types
 
 
+class AutoWxModule(types.ModuleType):
+    """Minimal permissive wxPython module stub for headless non-macOS test runs."""
+
+    def __init__(self, name: str):
+        super().__init__(name)
+        self.__path__ = []
+        self.Frame = type("Frame", (), {})
+        self.Dialog = type("Dialog", (), {})
+        self.Panel = type("Panel", (), {})
+        self.CheckBox = type("CheckBox", (), {})
+        self.MessageDialog = type("MessageDialog", (), {})
+        self.Event = object
+        self.YES = 1
+        self.NO = 2
+        self.OK = 4
+        self.ID_YES = 1
+        self.ID_NO = 2
+        self.ID_OK = 4
+        self.ID_CANCEL = 8
+        self.YES_NO = 1
+        self.NO_DEFAULT = 2
+        self.ICON_WARNING = 4
+        self.ICON_QUESTION = 8
+        self.ICON_INFORMATION = 16
+        self.ICON_ERROR = 32
+        self.FONTWEIGHT_BOLD = 1
+        self.FONTWEIGHT_NORMAL = 0
+        self.HORIZONTAL = 1
+        self.VERTICAL = 2
+        self.ALL = 1
+        self.EXPAND = 2
+        self.ALIGN_CENTER = 4
+        self.DEFAULT_FRAME_STYLE = 0
+        self.RESIZE_BORDER = 0
+        self.MAXIMIZE_BOX = 0
+        self.MessageBox = lambda *a, **kw: self.NO
+        self.CallAfter = lambda fn, *a, **kw: fn(*a, **kw)
+        self.Yield = lambda *a, **kw: None
+
+    def __getattr__(self, item: str):
+        return type(item, (), {})
+
+
+def install_wx_stubs_if_needed() -> dict[str, types.ModuleType]:
+    """Install wx, markdown2, and applescript stubs only if absent."""
+    added: dict[str, types.ModuleType] = {}
+
+    def _ensure(name: str, factory) -> types.ModuleType:
+        if name in sys.modules:
+            return sys.modules[name]
+        try:
+            return importlib.import_module(name)
+        except ImportError:
+            mod = factory(name)
+            sys.modules[name] = mod
+            added[name] = mod
+            return mod
+
+    try:
+        importlib.import_module("wx")
+    except ImportError:
+        wx_mod = _ensure("wx", AutoWxModule)
+        wx_adv = _ensure("wx.adv", AutoWxModule)
+        wx_html2 = _ensure("wx.html2", AutoWxModule)
+        wx_lib = _ensure("wx.lib", AutoWxModule)
+        wx_lib_agw = _ensure("wx.lib.agw", AutoWxModule)
+        wx_lib_agw_hyperlink = _ensure("wx.lib.agw.hyperlink", AutoWxModule)
+        wx_mod.adv = wx_adv
+        wx_mod.html2 = wx_html2
+        wx_mod.lib = wx_lib
+        wx_lib.agw = wx_lib_agw
+        wx_lib_agw.hyperlink = wx_lib_agw_hyperlink
+
+    def _make_markdown2(name: str) -> types.ModuleType:
+        mod = types.ModuleType(name)
+        mod.markdown = lambda text, *a, **kw: text
+        return mod
+
+    _ensure("markdown2", _make_markdown2)
+    _ensure("applescript", types.ModuleType)
+
+    def _make_cocoa(name: str) -> types.ModuleType:
+        mod = types.ModuleType(name)
+        mod.NSApp = None
+        mod.NSApplication = type("NSApplication", (), {})
+        return mod
+
+    _ensure("Cocoa", _make_cocoa)
+    return added
+
+
 def install_linux_stubs_if_needed(include_packaging_stubs: bool = False) -> dict[str, types.ModuleType]:
     """Install minimal stubs for macOS-only or absent optional dependencies."""
     added: dict[str, types.ModuleType] = {}
@@ -21,8 +112,22 @@ def install_linux_stubs_if_needed(include_packaging_stubs: bool = False) -> dict
             return mod
 
     def _setup_objc(mod: types.ModuleType) -> None:
-        mod.loadBundleFunctions = lambda *args, **kwargs: None
-        mod.loadBundleVariables = lambda *args, **kwargs: None
+        def _load_bundle_functions(_bundle, module_globals, function_info, *_args, **_kwargs):
+            if isinstance(module_globals, dict):
+                for entry in function_info or ():
+                    name = entry[0] if isinstance(entry, (tuple, list)) and entry else entry
+                    if isinstance(name, str):
+                        module_globals[name] = lambda *a, **kw: 0
+
+        def _load_bundle_variables(_bundle, module_globals, variable_info, *_args, **_kwargs):
+            if isinstance(module_globals, dict):
+                for entry in variable_info or ():
+                    name = entry[0] if isinstance(entry, (tuple, list)) and entry else entry
+                    if isinstance(name, str):
+                        module_globals[name] = 0
+
+        mod.loadBundleFunctions = _load_bundle_functions
+        mod.loadBundleVariables = _load_bundle_variables
 
     def _setup_cf(mod: types.ModuleType) -> None:
         mod.kCFAllocatorDefault = None

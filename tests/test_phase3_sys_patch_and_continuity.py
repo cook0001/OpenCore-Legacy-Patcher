@@ -11,9 +11,9 @@ from pathlib import Path
 from unittest import mock
 
 try:
-    from tests._linux_stubs import install_linux_stubs_if_needed
+    from tests._linux_stubs import install_linux_stubs_if_needed, install_wx_stubs_if_needed
 except ModuleNotFoundError:
-    from _linux_stubs import install_linux_stubs_if_needed
+    from _linux_stubs import install_linux_stubs_if_needed, install_wx_stubs_if_needed
 
 
 install_linux_stubs_if_needed()
@@ -69,6 +69,16 @@ def _write_plist(path: Path, data: dict) -> None:
     path.parent.mkdir(parents=True, exist_ok=True)
     with path.open("wb") as f:
         plistlib.dump(data, f)
+
+
+def _mock_root_volume_mount():
+    mount_obj = mock.Mock()
+    mount_obj.is_offline_target = False
+    mount_obj.root_volume_identifier = "disk1s4"
+    mount_obj.data_mount = ""
+    mount_obj.preboot_mount = ""
+    mount_obj.volume_group = None
+    return mock.patch("opencore_legacy_patcher.sys_patch.sys_patch.RootVolumeMount", return_value=mount_obj)
 
 
 class HardwarePatchsetDetectionOfflineTests(unittest.TestCase):
@@ -1189,6 +1199,7 @@ class AmdTahoeSelectorPatchTests(unittest.TestCase):
             host_c.detected_os_build = build
             with (
                 mock.patch("opencore_legacy_patcher.sys_patch.sys_patch.utilities.check_if_root_is_apfs_snapshot", return_value=False),
+                _mock_root_volume_mount(),
                 mock.patch("opencore_legacy_patcher.sys_patch.sys_patch.kernelcache.KernelCacheSupport"),
                 mock.patch.object(sys_patch.PatchSysVolume, "_clean_skylight_plugins"),
                 mock.patch.object(sys_patch.PatchSysVolume, "_delete_nonmetal_enforcement"),
@@ -1308,6 +1319,7 @@ class AmdTahoeSelectorPatchTests(unittest.TestCase):
                 with (
                     self.subTest(patchset=list(patchset.keys())[0]),
                     mock.patch("opencore_legacy_patcher.sys_patch.sys_patch.utilities.check_if_root_is_apfs_snapshot", return_value=False),
+                    _mock_root_volume_mount(),
                     mock.patch("opencore_legacy_patcher.sys_patch.sys_patch.kernelcache.KernelCacheSupport"),
                     mock.patch.object(sys_patch.PatchSysVolume, "_clean_skylight_plugins"),
                     mock.patch.object(sys_patch.PatchSysVolume, "_delete_nonmetal_enforcement"),
@@ -1365,6 +1377,7 @@ class AmdTahoeSelectorPatchTests(unittest.TestCase):
             with (
                 self.subTest(label=label),
                 mock.patch("opencore_legacy_patcher.sys_patch.sys_patch.utilities.check_if_root_is_apfs_snapshot", return_value=False),
+                _mock_root_volume_mount(),
                 mock.patch("opencore_legacy_patcher.sys_patch.sys_patch.kernelcache.KernelCacheSupport") as kc_mock,
                 mock.patch("opencore_legacy_patcher.sys_patch.sys_patch.install_new_file"),
                 mock.patch.object(sys_patch.PatchSysVolume, "_preflight_checks", side_effect=lambda p, _s: p),
@@ -1596,6 +1609,7 @@ class Metal3802AndKeplerPatchsetTests(unittest.TestCase):
         self.assertFalse(lw_big_sur.requires_unpatch({"OpenCore Legacy Patcher": "v2.4.1", "Legacy Wireless": {}}))
 
     def test_sys_patch_display_checks_patchset_keys_for_new_patches_needed(self):
+        install_wx_stubs_if_needed()
         from opencore_legacy_patcher.wx_gui import gui_sys_patch_display
 
         with tempfile.TemporaryDirectory() as tmp:
@@ -1641,6 +1655,7 @@ class Metal3802AndKeplerPatchsetTests(unittest.TestCase):
         host_c.detected_os_build = "23J520"
         with (
             mock.patch("opencore_legacy_patcher.sys_patch.sys_patch.utilities.check_if_root_is_apfs_snapshot", return_value=False),
+            _mock_root_volume_mount(),
             mock.patch("opencore_legacy_patcher.sys_patch.sys_patch.kernelcache.KernelCacheSupport"),
             mock.patch("opencore_legacy_patcher.sys_patch.sys_patch.install_new_file"),
             mock.patch.object(sys_patch.PatchSysVolume, "_preflight_checks", side_effect=lambda p, _s: p),
