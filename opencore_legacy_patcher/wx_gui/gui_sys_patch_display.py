@@ -8,6 +8,7 @@ import plistlib
 import threading
 
 from pathlib import Path
+from typing import Optional
 
 from .. import constants
 from ..sys_patch.patchsets import HardwarePatchsetDetection, HardwarePatchsetValidation
@@ -50,21 +51,24 @@ class SysPatchDisplayPanel(wx.Panel):
         )
 
         patches: dict = {}
+        patchset: dict = {}
 
         def _fetch():
-            nonlocal patches
-            patches = HardwarePatchsetDetection(constants=self.constants).device_properties
+            nonlocal patches, patchset
+            detection = HardwarePatchsetDetection(constants=self.constants)
+            patches = detection.device_properties
+            patchset = detection.patches
 
         thread = threading.Thread(target=_fetch)
         thread.start()
         gui_support.wait_for_thread(thread)
 
-        self._render_summary(patches)
+        self._render_summary(patches, patchset)
 
         if self.constants.update_stage != gui_support.AutoUpdateStages.INACTIVE and self.available_patches is False:
             gui_support.RestartHost(self.app).restart(message=gui_strings.SYS_PATCH["no_new_reboot"])
 
-    def _render_summary(self, patches: dict) -> None:
+    def _render_summary(self, patches: dict, patchset: Optional[dict] = None) -> None:
         can_unpatch = not patches[HardwarePatchsetValidation.UNPATCHING_NOT_POSSIBLE]
         applicable = [
             patch for patch in patches
@@ -74,7 +78,7 @@ class SysPatchDisplayPanel(wx.Panel):
             logging.info("No applicable patches available")
             patches = {}
 
-        no_new_patches = not self._check_if_new_patches_needed(patches) if patches else False
+        no_new_patches = not self._check_if_new_patches_needed(patches, patchset) if patches else False
 
         step = wx.Panel(self)
         outer = wx.BoxSizer(wx.VERTICAL)
@@ -171,23 +175,36 @@ class SysPatchDisplayPanel(wx.Panel):
         step.SetSizer(outer)
         self._set_step(step)
 
-    def _check_if_new_patches_needed(self, patches: dict) -> bool:
+    def _check_if_new_patches_needed(self, patches: dict, patchset: Optional[dict] = None) -> bool:
         logging.info("Checking if new patches are needed")
+        if patches.get(HardwarePatchsetValidation.REPATCHING_NOT_SUPPORTED) is True:
+            return True
         if self.constants.commit_info[0] in ["Running from source", "Built from source"]:
             return True
         if self.constants.computer.oclp_sys_url != self.constants.commit_info[2]:
             return True
 
-        oclp_plist = "/System/Library/CoreServices/OpenCore-Legacy-Patcher.plist"
-        if not Path(oclp_plist).exists():
+        oclp_plist = Path("/System/Library/CoreServices/OpenCore-Legacy-Patcher.plist")
+        if not oclp_plist.exists():
             return True
 
-        oclp_plist_data = plistlib.load(open(oclp_plist, "rb"))
-        for patch in patches:
-            if not patch.startswith("Settings") and not patch.startswith("Validation") and patches[patch] is True:
-                if patch.split(": ")[1] not in oclp_plist_data:
-                    logging.info(f"- Patch {patch} not installed")
+        try:
+            with oclp_plist.open("rb") as f:
+                oclp_plist_data = plistlib.load(f)
+        except Exception:
+            return True
+
+        if patchset:
+            for patch_key in patchset:
+                if patch_key not in oclp_plist_data:
+                    logging.info(f"- Patch {patch_key} not installed")
                     return True
+        else:
+            for patch in patches:
+                if not patch.startswith("Settings") and not patch.startswith("Validation") and patches[patch] is True:
+                    if patch.split(": ")[1] not in oclp_plist_data:
+                        logging.info(f"- Patch {patch} not installed")
+                        return True
 
         logging.info("No new patches detected for system")
         return False

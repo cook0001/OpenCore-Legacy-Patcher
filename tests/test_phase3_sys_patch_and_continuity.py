@@ -235,7 +235,7 @@ class HardwarePatchsetDetectionOfflineTests(unittest.TestCase):
                 sys_root / "System/Library/Extensions/System.kext/Contents/Info.plist",
                 {"CFBundleVersion": "24.2.0"},
             )
-            # Legacy Wireless v2.3.2 on target requires unpatching first (unpatch_required == "2.4.0")
+            # Legacy Wireless v2.3.2 on target requires unpatching first (requires_unpatch for < 2.5.0)
             _write_plist(
                 sys_root / "System/Library/CoreServices/OpenCore-Legacy-Patcher.plist",
                 {"OpenCore Legacy Patcher": "2.3.2", "Legacy Wireless": {"Placeholder": True}},
@@ -254,6 +254,106 @@ class HardwarePatchsetDetectionOfflineTests(unittest.TestCase):
                 det = HardwarePatchsetDetection(c, target_root=sys_root, target_data=data_root)
                 self.assertTrue(det._already_has_networking_patches())
                 self.assertTrue(det.device_properties[HardwarePatchsetValidation.REPATCHING_NOT_SUPPORTED])
+                self.assertFalse(det.can_patch)
+
+    def test_mbp141_sequoia_modern_wireless_unpatch_gate_241_vs_251(self):
+        wifi = device_probe.Broadcom(vendor_id=0x14E4, device_id=0x43BA, class_code=0x028000)
+        wifi.chipset = device_probe.Broadcom.Chipsets.AirportBrcmNIC
+
+        cases = (
+            ("oclp_241", {"OpenCore Legacy Patcher": "v2.4.1", "Modern Wireless": {"Placeholder": True}}, True, False),
+            ("oclp_251", {"OpenCore Legacy Patcher": "v2.5.1", "Modern Wireless Common": {"Placeholder": True}}, False, True),
+        )
+        for label, manifest, expected_blocked, expected_can_patch in cases:
+            with self.subTest(label=label), tempfile.TemporaryDirectory() as tmp:
+                sys_root = Path(tmp) / "TargetSys"
+                data_root = Path(tmp) / "TargetData"
+                data_root.mkdir(parents=True)
+                _write_plist(
+                    sys_root / "System/Library/CoreServices/SystemVersion.plist",
+                    {"ProductVersion": "15.7", "ProductBuildVersion": "24G200"},
+                )
+                _write_plist(
+                    sys_root / "System/Library/Extensions/System.kext/Contents/Info.plist",
+                    {"CFBundleVersion": "24.6.0"},
+                )
+                _write_plist(
+                    sys_root / "System/Library/CoreServices/OpenCore-Legacy-Patcher.plist",
+                    manifest,
+                )
+
+                c = _make_constants_for_host("MacBookPro14,1")
+                c.detected_os = os_data.os_data.sequoia.value
+                c.detected_os_minor = 7
+                c.detected_os_build = "24G200"
+                c.detected_os_version = "15.7"
+                c.computer.wifi = wifi
+
+                with mock.patch("opencore_legacy_patcher.sys_patch.mount.APFSVolumeResolver.resolve_target", side_effect=RuntimeError("no diskutil")), \
+                     mock.patch("opencore_legacy_patcher.sys_patch.patchsets.detect.utilities.get_nvram", return_value="-allow_fv"), \
+                     mock.patch("opencore_legacy_patcher.sys_patch.patchsets.detect.utilities.csr_decode", return_value=False), \
+                     mock.patch("opencore_legacy_patcher.sys_patch.patchsets.detect.utilities.check_secure_boot_level", return_value=False), \
+                     mock.patch("opencore_legacy_patcher.sys_patch.patchsets.detect.amfi_detect.AmfiConfigurationDetection.check_config", return_value=True):
+                    det = HardwarePatchsetDetection(
+                        c,
+                        xnu_major=os_data.os_data.sequoia.value,
+                        xnu_minor=7,
+                        os_build="24G200",
+                        os_version="15.7",
+                        target_root=sys_root,
+                        target_data=data_root,
+                    )
+                    self.assertTrue(det._already_has_networking_patches())
+                    self.assertEqual(
+                        det.device_properties[HardwarePatchsetValidation.REPATCHING_NOT_SUPPORTED],
+                        expected_blocked,
+                    )
+                    self.assertEqual(det.can_patch, expected_can_patch)
+
+    def test_missing_network_keeps_non_network_patches_when_modern_wireless_common_installed(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            sys_root = Path(tmp) / "TargetSys"
+            data_root = Path(tmp) / "TargetData"
+            data_root.mkdir(parents=True)
+            _write_plist(
+                sys_root / "System/Library/CoreServices/SystemVersion.plist",
+                {"ProductVersion": "15.7", "ProductBuildVersion": "24G200"},
+            )
+            _write_plist(
+                sys_root / "System/Library/Extensions/System.kext/Contents/Info.plist",
+                {"CFBundleVersion": "24.6.0"},
+            )
+            _write_plist(
+                sys_root / "System/Library/CoreServices/OpenCore-Legacy-Patcher.plist",
+                {"OpenCore Legacy Patcher": "v2.5.1", "Modern Wireless Common": {"Placeholder": True}},
+            )
+
+            gpu = device_probe.AMD(vendor_id=0x1002, device_id=0x6798, class_code=0x030000)
+            wifi = device_probe.Broadcom(vendor_id=0x14E4, device_id=0x43BA, class_code=0x028000)
+            wifi.chipset = device_probe.Broadcom.Chipsets.AirportBrcmNIC
+            c = _make_constants_for_host("MacPro6,1", gpus=[gpu])
+            c.computer.wifi = wifi
+
+            with mock.patch("opencore_legacy_patcher.sys_patch.mount.APFSVolumeResolver.resolve_target", side_effect=RuntimeError("no diskutil")), \
+                 mock.patch("opencore_legacy_patcher.sys_patch.patchsets.detect.utilities.get_nvram", return_value="-allow_fv"), \
+                 mock.patch("opencore_legacy_patcher.sys_patch.patchsets.detect.utilities.csr_decode", return_value=False), \
+                 mock.patch("opencore_legacy_patcher.sys_patch.patchsets.detect.utilities.check_secure_boot_level", return_value=False), \
+                 mock.patch("opencore_legacy_patcher.sys_patch.patchsets.detect.amfi_detect.AmfiConfigurationDetection.check_config", return_value=True), \
+                 mock.patch.object(HardwarePatchsetDetection, "_is_cached_kernel_debug_kit_present", return_value=False), \
+                 mock.patch.object(HardwarePatchsetDetection, "_is_cached_metallib_support_pkg_present", return_value=False), \
+                 mock.patch("opencore_legacy_patcher.sys_patch.patchsets.detect.network_handler.NetworkUtilities.verify_network_connection", return_value=False):
+                det = HardwarePatchsetDetection(
+                    c,
+                    xnu_major=os_data.os_data.sequoia.value,
+                    xnu_minor=7,
+                    os_build="24G200",
+                    os_version="15.7",
+                    target_root=sys_root,
+                    target_data=data_root,
+                )
+                self.assertTrue(det._already_has_networking_patches())
+                self.assertTrue(det.device_properties[HardwarePatchsetValidation.MISSING_NETWORK_CONNECTION])
+                self.assertTrue(det.device_properties.get("Graphics: AMD Legacy GCN"))
                 self.assertFalse(det.can_patch)
 
 
@@ -1556,9 +1656,65 @@ class Metal3802AndKeplerPatchsetTests(unittest.TestCase):
         for cls in (modern_wireless.ModernWireless, legacy_wireless.LegacyWireless):
             hw = cls(os_data.os_data.sonoma.value, 6, "23J520", host_c)
             self.assertTrue(hw.requires_unpatch({"OpenCore Legacy Patcher": "v2.4.0"}))
+            self.assertTrue(hw.requires_unpatch({"OpenCore Legacy Patcher": "v2.4.1"}))
+            self.assertFalse(hw.requires_unpatch({"OpenCore Legacy Patcher": "v2.5.0"}))
             self.assertFalse(hw.requires_unpatch({"OpenCore Legacy Patcher": "v2.5.1"}))
             self.assertFalse(hw.requires_unpatch({"OpenCore Legacy Patcher": "v3.0.0-rc.5-patchcraft"}))
             self.assertFalse(hw.requires_unpatch({}))
+
+        mw_sonoma = modern_wireless.ModernWireless(os_data.os_data.sonoma.value, 6, "23J520", host_c)
+        self.assertTrue(mw_sonoma.requires_unpatch({"OpenCore Legacy Patcher": "custom-dev-build", "Modern Wireless": {}}))
+        self.assertFalse(mw_sonoma.requires_unpatch({"OpenCore Legacy Patcher": "v2.5.1", "Modern Wireless Extended": {}}))
+
+        mw_sequoia = modern_wireless.ModernWireless(os_data.os_data.sequoia.value, 7, "24G200", host_c)
+        self.assertTrue(mw_sequoia.requires_unpatch({"OpenCore Legacy Patcher": "custom-dev-build", "Modern Wireless": {}}))
+        self.assertTrue(mw_sequoia.requires_unpatch({"OpenCore Legacy Patcher": "v2.5.1", "Modern Wireless Extended": {}}))
+        self.assertFalse(mw_sequoia.requires_unpatch({"OpenCore Legacy Patcher": "v2.5.1", "Modern Wireless Common": {}}))
+
+        mw_ventura = modern_wireless.ModernWireless(os_data.os_data.ventura.value, 7, "22H000", host_c)
+        self.assertFalse(mw_ventura.requires_unpatch({"OpenCore Legacy Patcher": "v2.4.1", "Modern Wireless": {}}))
+
+        lw_big_sur = legacy_wireless.LegacyWireless(os_data.os_data.big_sur.value, 7, "20G000", host_c)
+        self.assertFalse(lw_big_sur.requires_unpatch({"OpenCore Legacy Patcher": "v2.4.1", "Legacy Wireless": {}}))
+
+    def test_sys_patch_display_checks_patchset_keys_for_new_patches_needed(self):
+        from opencore_legacy_patcher.wx_gui import gui_sys_patch_display
+
+        with tempfile.TemporaryDirectory() as tmp:
+            plist_path = Path(tmp) / "OpenCore-Legacy-Patcher.plist"
+            _write_plist(
+                plist_path,
+                {
+                    "OpenCore Legacy Patcher": "v3.0.0",
+                    "Commit URL": "https://github.com/cook0001/OpenCore-Legacy-Patcher/commit/abc",
+                    "Modern Wireless Common": {"Placeholder": True},
+                },
+            )
+
+            c = _make_constants_for_host("MacBookPro14,1")
+            c.commit_info = ("release", "2026-12-01", "https://github.com/cook0001/OpenCore-Legacy-Patcher/commit/abc")
+            c.computer.oclp_sys_url = c.commit_info[2]
+
+            panel = gui_sys_patch_display.SysPatchDisplayPanel.__new__(gui_sys_patch_display.SysPatchDisplayPanel)
+            panel.constants = c
+
+            device_props = {
+                "Networking: Modern Wireless": True,
+                HardwarePatchsetValidation.REPATCHING_NOT_SUPPORTED: False,
+            }
+
+            with mock.patch("opencore_legacy_patcher.wx_gui.gui_sys_patch_display.Path", return_value=plist_path):
+                self.assertFalse(panel._check_if_new_patches_needed(device_props, {"Modern Wireless Common": {}}))
+                self.assertTrue(panel._check_if_new_patches_needed(device_props, {"Modern Wireless Common": {}, "Modern Wireless Extended": {}}))
+                self.assertTrue(
+                    panel._check_if_new_patches_needed(
+                        {
+                            "Networking: Modern Wireless": True,
+                            HardwarePatchsetValidation.REPATCHING_NOT_SUPPORTED: True,
+                        },
+                        {"Modern Wireless Common": {}},
+                    )
+                )
 
     def test_execute_patchset_clears_graphics_caches_for_metal_3802(self):
         host_c = _make_constants_for_host()

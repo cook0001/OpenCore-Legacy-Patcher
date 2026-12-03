@@ -413,9 +413,14 @@ class HardwarePatchsetDetection:
                 oclp_plist = plistlib.load(f)
         except Exception:
             return False
-        if "Legacy Wireless" in oclp_plist or "Modern Wireless" in oclp_plist:
-            return True
-        return False
+        networking_keys = {
+            "Legacy Wireless",
+            "Legacy Wireless Extended",
+            "Modern Wireless",
+            "Modern Wireless Common",
+            "Modern Wireless Extended",
+        }
+        return bool(networking_keys.intersection(oclp_plist))
 
 
     def _is_cached_kernel_debug_kit_present(self) -> bool:
