@@ -81,6 +81,7 @@ class PendingUpdateHandler:
         Path("/System/Volumes/Update/MobileAsset/AssetsV2/staging"),
         Path("/System/Volumes/Update/MobileAsset/AssetsV2/downloadDir"),
     )
+    LIVE_UPDATE_MNT1_DIR = Path("/System/Volumes/Update/mnt1")
     DATA_UPDATE_FILES = (
         "System/Library/AssetsV2/PreSoftwareUpdateAssetStaging.plist",
     )
@@ -480,7 +481,7 @@ class PendingUpdateHandler:
                     self._remove_path_as_root(path)
             for directory in self.LIVE_UPDATE_DIR_CONTENTS:
                 self._clear_dir_contents(directory)
-            mnt1 = Path("/System/Volumes/Update/mnt1")
+            mnt1 = self.LIVE_UPDATE_MNT1_DIR
             if not mnt1.exists():
                 subprocess_wrapper.run_as_root(
                     ["/bin/mkdir", "-p", str(mnt1)],

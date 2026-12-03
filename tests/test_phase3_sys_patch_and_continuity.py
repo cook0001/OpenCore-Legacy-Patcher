@@ -1537,15 +1537,22 @@ class Metal3802AndKeplerPatchsetTests(unittest.TestCase):
                 host_c.computer.wifi = wifi
                 host_c.computer.pcie_webcam = True
 
-                det = HardwarePatchsetDetection(
-                    host_c,
-                    xnu_major=os_data.os_data.sonoma.value,
-                    xnu_minor=6,
-                    os_build="23J520",
-                    os_version="14.8.7",
-                    target_root=sys_root,
-                    target_data=data_root,
-                )
+                with (
+                    mock.patch("opencore_legacy_patcher.sys_patch.patchsets.detect.utilities.get_nvram", return_value=""),
+                    mock.patch("opencore_legacy_patcher.sys_patch.patchsets.detect.utilities.csr_decode", return_value=False),
+                    mock.patch("opencore_legacy_patcher.sys_patch.patchsets.detect.utilities.check_secure_boot_level", return_value=False),
+                    mock.patch("opencore_legacy_patcher.sys_patch.patchsets.detect.amfi_detect.AmfiConfigurationDetection.check_config", return_value=True),
+                    mock.patch("opencore_legacy_patcher.sys_patch.patchsets.detect.network_handler.NetworkUtilities.verify_network_connection", return_value=True),
+                ):
+                    det = HardwarePatchsetDetection(
+                        host_c,
+                        xnu_major=os_data.os_data.sonoma.value,
+                        xnu_minor=6,
+                        os_build="23J520",
+                        os_version="14.8.7",
+                        target_root=sys_root,
+                        target_data=data_root,
+                    )
                 self.assertEqual(
                     det.device_properties[HardwarePatchsetValidation.REPATCHING_NOT_SUPPORTED],
                     expected_repatch_blocked,

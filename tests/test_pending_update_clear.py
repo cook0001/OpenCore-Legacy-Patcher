@@ -397,6 +397,7 @@ class PendingUpdateHandlerSafetyTests(unittest.TestCase):
                 mock.patch.object(PendingUpdateHandler, "LIVE_UPDATE_FILES", (update_plist,)),
                 mock.patch.object(PendingUpdateHandler, "LIVE_UPDATE_DIRS", (sfr,)),
                 mock.patch.object(PendingUpdateHandler, "LIVE_UPDATE_DIR_CONTENTS", (staging,)),
+                mock.patch.object(PendingUpdateHandler, "LIVE_UPDATE_MNT1_DIR", mnt1),
                 mock.patch.object(PendingUpdateHandler, "DATA_UPDATE_FILES", ()),
                 mock.patch.object(PendingUpdateHandler, "DATA_UPDATE_DIRS", ()),
                 mock.patch.object(PendingUpdateHandler, "DATA_UPDATE_DIR_CONTENTS", ()),
