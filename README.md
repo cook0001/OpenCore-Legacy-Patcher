@@ -87,6 +87,32 @@ To test the OCPBP GUI workflow directly when running from source:
 OCLP_ENABLE_OCPBP=1 python3 OpenCore-Patcher-GUI.command
 ```
 
+## Verifying Releases & Build Provenance
+
+All pre-built releases from this fork are Apple Developer ID signed and notarized, include `SHA256SUMS.txt`, and CI-built releases include GitHub SLSA build provenance attestations tying every artifact to its exact public source commit and workflow run:
+
+```bash
+# 1. Verify SHA-256 checksums against SHA256SUMS.txt
+shasum -a 256 -c --ignore-missing SHA256SUMS.txt
+
+# 2. Verify installer (.pkg) Developer ID signature, Gatekeeper assessment & Apple notarization ticket
+pkgutil --check-signature OpenCore-Patcher.pkg
+spctl --assess --type install -vv OpenCore-Patcher.pkg
+xcrun stapler validate OpenCore-Patcher.pkg
+
+# 3. Verify standalone app (.app) signature, Gatekeeper assessment & Apple notarization ticket
+codesign --verify --deep --strict --verbose=2 OpenCore-Patcher.app
+spctl --assess --type execute -vv OpenCore-Patcher.app
+xcrun stapler validate OpenCore-Patcher.app
+
+# 4. Verify GitHub SLSA build provenance attestation (for CI-built releases)
+gh attestation verify OpenCore-Patcher.pkg --repo cook0001/OpenCore-Legacy-Patcher
+```
+
+For `-OCPBP` builds, pass `OpenCore-Patcher-OCPBP.pkg` or the extracted `OpenCore-Patcher.app` in place of `OpenCore-Patcher.pkg`.
+
+Automated third-party scanner tracking (including documented false positives and run logs): [Third-Party Scanner Transparency Log](https://github.com/cook0001/OpenCore-Legacy-Patcher/issues?q=is%3Aissue+label%3Abridgepatcher-watch).
+
 ## Credits
 
 * [Acidanthera](https://github.com/Acidanthera)

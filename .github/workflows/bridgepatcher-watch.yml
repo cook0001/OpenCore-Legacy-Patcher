@@ -1,0 +1,48 @@
+name: Monitor BridgePatcher Tracker
+
+on:
+  schedule:
+    - cron: "17 9,21 * * *"
+  workflow_dispatch:
+    inputs:
+      dry_run:
+        description: "Preview output without creating or updating an issue"
+        required: false
+        type: boolean
+        default: false
+
+permissions:
+  contents: read
+  issues: write
+
+concurrency:
+  group: bridgepatcher-watch
+  cancel-in-progress: false
+
+jobs:
+  check:
+    name: Check BridgePatcher Tracker
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          sparse-checkout: |
+            .github/scripts/bridgepatcher_watch.py
+
+      - name: Set up Python
+        uses: actions/setup-python@v7
+        with:
+          python-version: "3.11"
+
+      - name: Check upstream tracker and sync issue
+        env:
+          GH_TOKEN: ${{ github.token }}
+          TARGET_REPO: ${{ github.repository }}
+          GITHUB_REPOSITORY_OWNER: ${{ github.repository_owner }}
+        run: |
+          if [ "${{ inputs.dry_run }}" = "true" ]; then
+            python3 .github/scripts/bridgepatcher_watch.py --dry-run
+          else
+            python3 .github/scripts/bridgepatcher_watch.py
+          fi

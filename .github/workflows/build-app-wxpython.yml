@@ -21,6 +21,8 @@ jobs:
     runs-on: macos-latest
     permissions:
       contents: write
+      id-token: write
+      attestations: write
 
     env:
       ORG_MAC_DEVELOPER_ID_APPLICATION_IDENTITY: ${{ secrets.ORG_MAC_DEVELOPER_ID_APPLICATION_IDENTITY }}
@@ -177,6 +179,34 @@ jobs:
           cp dist/OpenCore-Patcher-Uninstaller.pkg release_artifacts/
           cp dist/AutoPkg-Assets.pkg release_artifacts/
           cp dist/AutoPkg-Assets-OCPBP.pkg release_artifacts/
+          (
+            cd release_artifacts
+            shasum -a 256 \
+              OpenCore-Patcher.pkg \
+              OpenCore-Patcher.app.zip \
+              OpenCore-Patcher-Uninstaller.pkg \
+              AutoPkg-Assets.pkg \
+              OpenCore-Patcher-OCPBP.pkg \
+              OpenCore-Patcher-OCPBP.app.zip \
+              AutoPkg-Assets-OCPBP.pkg \
+              ocpbp-macos-universal2.zip > SHA256SUMS.txt
+          )
+          {
+            echo "### Release Artifact SHA-256 Checksums"
+            echo ""
+            echo '```text'
+            cat release_artifacts/SHA256SUMS.txt
+            echo '```'
+          } >> "$GITHUB_STEP_SUMMARY"
+
+      - name: Attest Build Provenance
+        if: github.event_name != 'pull_request'
+        uses: actions/attest-build-provenance@v4
+        with:
+          subject-path: |
+            release_artifacts/*.pkg
+            release_artifacts/*.zip
+            release_artifacts/SHA256SUMS.txt
 
       - name: Upload Release Artifact Bundle
         uses: actions/upload-artifact@v7
@@ -227,6 +257,7 @@ jobs:
             release_artifacts/OpenCore-Patcher-OCPBP.pkg \
             release_artifacts/AutoPkg-Assets-OCPBP.pkg \
             release_artifacts/ocpbp-macos-universal2.zip \
+            release_artifacts/SHA256SUMS.txt \
             --clobber
 
       - name: Clean Up Temporary Signing Keychain
