@@ -1,3 +1,12 @@
+> [!IMPORTANT]
+> **Independent Fork Disclaimer:** This repository (`cook0001/OpenCore-Legacy-Patcher`, published via [oclp.patchcraft.dev](https://oclp.patchcraft.dev/)) is an **independent, unofficial fork** of official upstream [dortania/OpenCore-Legacy-Patcher](https://github.com/dortania/OpenCore-Legacy-Patcher).
+> This fork and its maintainer (`@cook0001` / PatchCraft) are independent and **not affiliated with, endorsed by, sponsored by, or supported by Dortania, Dhinak G, Mykola Grymalyuk, or Apple Inc.**
+>
+> * Official upstream releases and documentation: [dortania/OpenCore-Legacy-Patcher](https://github.com/dortania/OpenCore-Legacy-Patcher)
+> * Bug reports, questions, and support requests for builds from this fork must be filed on [cook0001/OpenCore-Legacy-Patcher Issues](https://github.com/cook0001/OpenCore-Legacy-Patcher/issues). Do not ask Dortania or official upstream support channels for support with this fork.
+> * Attribution ([BSD 4-Clause](./LICENSE.txt)): *This product includes software developed by Dortania and OpenCore Legacy Patcher contributors.*
+> * **Open source & transparency:** All source code is public and contains no malware. Anyone is welcome to inspect, audit, or build any part of the code from source at any time (see [SOURCE.md](./SOURCE.md)).
+
 <div align="center">
              <img src="docs/images/OC-Patcher.png" alt="OpenCore Patcher Logo" width="256" />
              <h1>OpenCore Legacy Patcher</h1>
@@ -43,6 +52,8 @@ To start using the project, please see our in-depth guide:
 * [OpenCore Legacy Patcher Guide](https://dortania.github.io/OpenCore-Legacy-Patcher/)
 
 ## Support
+
+For issues, bug reports, or questions specific to builds from this independent fork, please open an issue on [cook0001/OpenCore-Legacy-Patcher Issues](https://github.com/cook0001/OpenCore-Legacy-Patcher/issues) rather than contacting upstream Dortania or official upstream support channels.
 
 This project is offered on an AS-IS basis, we do not guarantee support for any issues that may arise. However, there is a community server with other passionate users and developers that can aid you:
 
