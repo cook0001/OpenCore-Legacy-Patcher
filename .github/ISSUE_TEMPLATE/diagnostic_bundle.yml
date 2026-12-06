@@ -1,16 +1,16 @@
 name: Diagnostic bundle / Troubleshooting
-description: Submit an oclp-diag-*.zip bundle from Collect-OCLP-Diagnostics.command for troubleshooting help
+description: Submit a patchcraft-diag-*.zip bundle from PatchCraft Diagnostics for troubleshooting help
 title: "[Diagnostics]: "
 labels: ["diagnostics"]
 body:
   - type: markdown
     attributes:
       value: |
-        Use this form to submit diagnostic data collected with `Collect-OCLP-Diagnostics.command`:
+        Use this form to submit diagnostic data collected with [PatchCraft Diagnostics](https://github.com/cook0001/PatchCraft-Diagnostics/releases/latest):
 
-        1. Download `OCLP-Diagnostic-Collector-v1.0.3.zip` (or raw `Collect-OCLP-Diagnostics.command`) from the [diagnostics-v1.0.3 release](https://github.com/cook0001/OpenCore-Legacy-Patcher/releases/tag/diagnostics-v1.0.3) and run it (unzip and double-click, or run `zsh ./Collect-OCLP-Diagnostics.command`).
-        2. Approve the optional admin prompt when possible so sanitized EFI configs (`config.plist`, `opencore-*.txt`) and `dmesg` are included. On unbootable or Hello-frozen Macs, run from RecoveryOS Terminal (`--no-unified-log --target "/Volumes/Macintosh HD"`).
-        3. Drag and drop all generated `oclp-diag-*.zip` files into the **Diagnostic bundle attachment** field below. Serial numbers, MLB/ROM/UUIDs, MAC addresses, Wi-Fi SSIDs, emails, and local usernames are automatically redacted before zipping.
+        1. Download the signed macOS app (`PatchCraft-Diagnostics-*.dmg` / `.zip`) or standalone `Collect-PatchCraft-Diagnostics.command` from [PatchCraft Diagnostics Releases](https://github.com/cook0001/PatchCraft-Diagnostics/releases/latest).
+        2. Enable **Redact hardware identifiers** in the app (or pass `--redact-identifiers` on the CLI) before posting to a public issue. Approve the admin prompt when possible so sanitized EFI configs (`config.plist`, `opencore-*.txt`) and `dmesg` are included. On unbootable or Recovery Macs, run `zsh /Volumes/<Drive>/Collect-PatchCraft-Diagnostics.command --terminal --redact-identifiers --target-volume "/Volumes/Macintosh HD" --out /Volumes/<Drive>`.
+        3. Drag and drop all generated `patchcraft-diag-*.zip` files into the **Diagnostic bundle attachment** field below. Personal info (MAC addresses, Wi-Fi SSIDs, emails, and local usernames) is always redacted before zipping.
 
   - type: dropdown
     id: stage
@@ -65,8 +65,8 @@ body:
   - type: textarea
     id: bundle
     attributes:
-      label: Diagnostic bundle attachment (oclp-diag-*.zip) and screenshots
-      description: Drag and drop all generated `oclp-diag-*.zip` files here (if split into `part1-core.zip` and `part2-*.zip`, attach every part). Also attach any panic or screen photos not already inside `screenshots/`.
+      label: Diagnostic bundle attachment (patchcraft-diag-*.zip) and screenshots
+      description: Drag and drop all generated `patchcraft-diag-*.zip` files here (if split into `part1-core.zip` and `part2-*.zip`, attach every part). Also attach any panic or screen photos not already inside `screenshots/`.
     validations:
       required: true
 
@@ -75,7 +75,7 @@ body:
     attributes:
       label: Pre-submission check
       options:
-        - label: I attached all generated `oclp-diag-*.zip` files (or included a download link if larger than 25 MB).
+        - label: I attached all generated `patchcraft-diag-*.zip` files (or included a download link if larger than 25 MB).
           required: true
         - label: I am reporting an issue on this fork (`cook0001/OpenCore-Legacy-Patcher`).
           required: true
