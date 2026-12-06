@@ -1,4 +1,5 @@
 import argparse
+import os
 import plistlib
 import subprocess
 import sys
@@ -17,6 +18,7 @@ except ModuleNotFoundError:
 install_linux_stubs_if_needed()
 install_wx_stubs_if_needed()
 
+from ci_tooling.build_modules import disk_images
 from opencore_legacy_patcher import constants
 from opencore_legacy_patcher.datasets import os_data
 from opencore_legacy_patcher.ocpbp import tui
@@ -122,11 +124,13 @@ class PatchSysVolumePendingUpdateTests(unittest.TestCase):
                 mock.patch.object(psv_none, "_mount_root_vol", return_value=True),
                 mock.patch.object(psv_none, "_unmount_root_vol") as unmount_mock,
                 mock.patch.object(psv_none, "_patch_root_vol") as patch_mock,
+                mock.patch("opencore_legacy_patcher.sys_patch.sys_patch.PendingUpdateHandler.purge_with_tool") as purge_mock,
                 mock.patch("opencore_legacy_patcher.sys_patch.sys_patch.PendingUpdateHandler.clear") as clear_mock,
             ):
                 pkg_cls.return_value.mount.return_value = True
                 psv_none.start_patch()
 
+            purge_mock.assert_not_called()
             clear_mock.assert_not_called()
             patch_mock.assert_not_called()
             unmount_mock.assert_called()
@@ -141,15 +145,85 @@ class PatchSysVolumePendingUpdateTests(unittest.TestCase):
                 mock.patch.object(psv_decline, "_mount_root_vol", return_value=True),
                 mock.patch.object(psv_decline, "_unmount_root_vol") as unmount_mock,
                 mock.patch.object(psv_decline, "_patch_root_vol") as patch_mock,
+                mock.patch("opencore_legacy_patcher.sys_patch.sys_patch.PendingUpdateHandler.purge_with_tool") as purge_mock,
                 mock.patch("opencore_legacy_patcher.sys_patch.sys_patch.PendingUpdateHandler.clear") as clear_mock,
             ):
                 pkg_cls.return_value.mount.return_value = True
                 psv_decline.start_patch()
 
             self.assertEqual(len(prompts), 1)
+            purge_mock.assert_not_called()
             clear_mock.assert_not_called()
             patch_mock.assert_not_called()
             unmount_mock.assert_called()
+
+    def test_start_patch_uses_purge_tool_first_and_skips_manual_clear_on_success(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            mount_dir = Path(tmp)
+            self._write_sys_ver(mount_dir, "15.4", "24E247")
+            psv = self._build_psv(mount_dir, pending_update_prompt=lambda _info: True)
+            det = _make_detection_result()
+
+            def _purge_side_effect():
+                self._write_sys_ver(mount_dir, "14.7.2", "23H311")
+                return True
+
+            def _patch_side_effect():
+                psv.constants.root_patcher_succeeded = True
+
+            with (
+                mock.patch.object(psv, "_detect_hardware_details", return_value=det),
+                mock.patch("opencore_legacy_patcher.sys_patch.sys_patch.PatcherSupportPkgMount") as pkg_cls,
+                mock.patch.object(psv, "_mount_root_vol", return_value=True) as mount_mock,
+                mock.patch.object(psv, "_unmount_root_vol") as unmount_mock,
+                mock.patch.object(psv, "_patch_root_vol", side_effect=_patch_side_effect) as patch_mock,
+                mock.patch("opencore_legacy_patcher.sys_patch.sys_patch.PendingUpdateHandler.purge_with_tool", side_effect=_purge_side_effect) as purge_mock,
+                mock.patch("opencore_legacy_patcher.sys_patch.sys_patch.PendingUpdateHandler.clear") as clear_mock,
+            ):
+                pkg_cls.return_value.mount.return_value = True
+                psv.start_patch()
+
+            purge_mock.assert_called_once()
+            clear_mock.assert_not_called()
+            self.assertEqual(mount_mock.call_count, 2)
+            unmount_mock.assert_called_once()
+            patch_mock.assert_called_once()
+            self.assertTrue(psv.constants.root_patcher_succeeded)
+            self.assertFalse(psv.pending_update_requires_reboot)
+
+    def test_start_patch_falls_back_to_manual_clear_when_mismatch_persists_after_purge_tool(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            mount_dir = Path(tmp)
+            self._write_sys_ver(mount_dir, "15.4", "24E247")
+            psv = self._build_psv(mount_dir, pending_update_prompt=lambda _info: True)
+            det = _make_detection_result()
+
+            def _clear_side_effect():
+                self._write_sys_ver(mount_dir, "14.7.2", "23H311")
+                return PendingUpdateClearResult(cleared=True, revert_scheduled=True)
+
+            def _patch_side_effect():
+                psv.constants.root_patcher_succeeded = True
+
+            with (
+                mock.patch.object(psv, "_detect_hardware_details", return_value=det),
+                mock.patch("opencore_legacy_patcher.sys_patch.sys_patch.PatcherSupportPkgMount") as pkg_cls,
+                mock.patch.object(psv, "_mount_root_vol", return_value=True) as mount_mock,
+                mock.patch.object(psv, "_unmount_root_vol") as unmount_mock,
+                mock.patch.object(psv, "_patch_root_vol", side_effect=_patch_side_effect) as patch_mock,
+                mock.patch("opencore_legacy_patcher.sys_patch.sys_patch.PendingUpdateHandler.purge_with_tool", return_value=True) as purge_mock,
+                mock.patch("opencore_legacy_patcher.sys_patch.sys_patch.PendingUpdateHandler.clear", side_effect=_clear_side_effect) as clear_mock,
+            ):
+                pkg_cls.return_value.mount.return_value = True
+                psv.start_patch()
+
+            purge_mock.assert_called_once()
+            clear_mock.assert_called_once()
+            self.assertEqual(mount_mock.call_count, 3)
+            self.assertEqual(unmount_mock.call_count, 2)
+            patch_mock.assert_called_once()
+            self.assertTrue(psv.constants.root_patcher_succeeded)
+            self.assertFalse(psv.pending_update_requires_reboot)
 
     def test_start_patch_clears_pending_update_and_continues_when_immediate_revert_succeeds(self):
         with tempfile.TemporaryDirectory() as tmp:
@@ -171,11 +245,13 @@ class PatchSysVolumePendingUpdateTests(unittest.TestCase):
                 mock.patch.object(psv, "_mount_root_vol", return_value=True) as mount_mock,
                 mock.patch.object(psv, "_unmount_root_vol") as unmount_mock,
                 mock.patch.object(psv, "_patch_root_vol", side_effect=_patch_side_effect) as patch_mock,
+                mock.patch("opencore_legacy_patcher.sys_patch.sys_patch.PendingUpdateHandler.purge_with_tool", return_value=False) as purge_mock,
                 mock.patch("opencore_legacy_patcher.sys_patch.sys_patch.PendingUpdateHandler.clear", side_effect=_clear_side_effect) as clear_mock,
             ):
                 pkg_cls.return_value.mount.return_value = True
                 psv.start_patch()
 
+            purge_mock.assert_called_once()
             clear_mock.assert_called_once()
             self.assertEqual(mount_mock.call_count, 2)
             unmount_mock.assert_called_once()
@@ -196,6 +272,7 @@ class PatchSysVolumePendingUpdateTests(unittest.TestCase):
                 mock.patch.object(psv, "_mount_root_vol", return_value=True),
                 mock.patch.object(psv, "_unmount_root_vol") as unmount_mock,
                 mock.patch.object(psv, "_patch_root_vol") as patch_mock,
+                mock.patch("opencore_legacy_patcher.sys_patch.sys_patch.PendingUpdateHandler.purge_with_tool", return_value=False),
                 mock.patch(
                     "opencore_legacy_patcher.sys_patch.sys_patch.PendingUpdateHandler.clear",
                     return_value=PendingUpdateClearResult(cleared=True, revert_scheduled=True),
@@ -238,6 +315,10 @@ class PatchSysVolumePendingUpdateTests(unittest.TestCase):
                 mock.patch(
                     "opencore_legacy_patcher.sys_patch.sys_patch.PendingUpdateHandler.detect_mount_blocker_info",
                     return_value=blocker,
+                ),
+                mock.patch(
+                    "opencore_legacy_patcher.sys_patch.sys_patch.PendingUpdateHandler.purge_with_tool",
+                    return_value=False,
                 ),
                 mock.patch(
                     "opencore_legacy_patcher.sys_patch.sys_patch.PendingUpdateHandler.clear",
@@ -584,3 +665,115 @@ class PendingUpdateUIAndCLITests(unittest.TestCase):
         self.assertFalse(ok)
         self.assertIsNotNone(psv_cls.call_args.kwargs["pending_update_prompt"])
         self.assertTrue(any("scheduled for next reboot" in line for line in outputs))
+
+
+class PurgePendingUpdateToolAndPackagingTests(unittest.TestCase):
+    def test_constants_exposes_executable_purge_pending_update_binary(self):
+        c = constants.Constants()
+        tool_path = c.purge_pending_update_path
+        self.assertEqual(tool_path, c.payload_path / Path("Tools/purgePendingUpdate"))
+        self.assertTrue(tool_path.is_file())
+        self.assertTrue(os.access(tool_path, os.X_OK))
+
+    def test_purge_with_tool_invokes_binary_and_handles_exit_codes_and_errors(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            tool = Path(tmp) / "purgePendingUpdate"
+            tool.write_bytes(b"stub")
+
+            handler = PendingUpdateHandler(
+                "disk1s4",
+                os_data.os_data.sonoma.value,
+                purge_tool_path=tool,
+            )
+
+            with mock.patch(
+                "opencore_legacy_patcher.sys_patch.utilities.pending_update.subprocess_wrapper.run_as_root",
+                return_value=subprocess.CompletedProcess([str(tool)], 0, stdout=b"Purge successful.\n", stderr=b""),
+            ) as rar_mock:
+                self.assertTrue(handler.purge_with_tool())
+            rar_mock.assert_called_once_with(
+                [str(tool)],
+                stdout=subprocess.PIPE,
+                stderr=subprocess.STDOUT,
+            )
+
+            for code in (1, -9):
+                with mock.patch(
+                    "opencore_legacy_patcher.sys_patch.utilities.pending_update.subprocess_wrapper.run_as_root",
+                    return_value=subprocess.CompletedProcess([str(tool)], code, stdout=b"Purge failed.\n", stderr=b""),
+                ):
+                    self.assertFalse(handler.purge_with_tool())
+
+            with mock.patch(
+                "opencore_legacy_patcher.sys_patch.utilities.pending_update.subprocess_wrapper.run_as_root",
+                side_effect=OSError("Bad CPU type in executable"),
+            ):
+                self.assertFalse(handler.purge_with_tool())
+
+    def test_purge_with_tool_skips_when_offline_pre_big_sur_or_missing_tool(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            tool = Path(tmp) / "purgePendingUpdate"
+            tool.write_bytes(b"stub")
+
+            offline_handler = PendingUpdateHandler(
+                "disk3s1",
+                os_data.os_data.sonoma.value,
+                is_offline_target=True,
+                purge_tool_path=tool,
+            )
+            catalina_handler = PendingUpdateHandler(
+                "disk1s4",
+                os_data.os_data.catalina.value,
+                purge_tool_path=tool,
+            )
+            none_handler = PendingUpdateHandler(
+                "disk1s4",
+                os_data.os_data.sonoma.value,
+                purge_tool_path=None,
+            )
+            missing_handler = PendingUpdateHandler(
+                "disk1s4",
+                os_data.os_data.sonoma.value,
+                purge_tool_path=Path(tmp) / "does_not_exist",
+            )
+
+            with mock.patch(
+                "opencore_legacy_patcher.sys_patch.utilities.pending_update.subprocess_wrapper.run_as_root"
+            ) as rar_mock:
+                self.assertFalse(offline_handler.purge_with_tool())
+                self.assertFalse(catalina_handler.purge_with_tool())
+                self.assertFalse(none_handler.purge_with_tool())
+                self.assertFalse(missing_handler.purge_with_tool())
+            rar_mock.assert_not_called()
+
+    def test_generate_disk_images_detects_stale_payloads_dmg(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            payloads_dir = root / "payloads"
+            tools_dir = payloads_dir / "Tools"
+            tools_dir.mkdir(parents=True)
+            tool_file = tools_dir / "purgePendingUpdate"
+            tool_file.write_bytes(b"tool")
+            dmg_path = root / "payloads.dmg"
+            dmg_path.write_bytes(b"dmg")
+
+            os.utime(tool_file, (1000, 1000))
+            os.utime(tools_dir, (1000, 1000))
+            os.utime(payloads_dir, (1000, 1000))
+            os.utime(dmg_path, (2000, 2000))
+            self.assertFalse(disk_images.GenerateDiskImages._payloads_dmg_is_stale(dmg_path, payloads_dir))
+
+            os.utime(tool_file, (3000, 3000))
+            self.assertTrue(disk_images.GenerateDiskImages._payloads_dmg_is_stale(dmg_path, payloads_dir))
+
+            prev_cwd = Path.cwd()
+            try:
+                os.chdir(root)
+                gen = disk_images.GenerateDiskImages(reset_dmg_cache=False)
+                with mock.patch("ci_tooling.build_modules.disk_images.subprocess_wrapper.run_and_verify") as run_mock:
+                    gen._generate_payloads_dmg()
+                self.assertEqual(run_mock.call_count, 2)
+                self.assertEqual(run_mock.call_args_list[0].args[0], ["/bin/rm", "-rf", "payloads.dmg"])
+                self.assertEqual(run_mock.call_args_list[1].args[0][:3], ["/usr/bin/hdiutil", "create", "./payloads.dmg"])
+            finally:
+                os.chdir(prev_cwd)

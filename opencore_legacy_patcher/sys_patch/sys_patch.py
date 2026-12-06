@@ -300,6 +300,7 @@ class PatchSysVolume:
             is_offline_target=self.is_offline_target,
             data_mount=self.mount_location_data,
             snapshot_mount_path=snapshot_mount,
+            purge_tool_path=self.constants.purge_pending_update_path,
         )
 
 
@@ -314,6 +315,13 @@ class PatchSysVolume:
         self._unmount_root_vol()
 
         handler = self._build_pending_update_handler()
+        if handler.purge_with_tool():
+            if self._mount_root_vol() is True and self._run_sanity_checks() is True:
+                logging.info("- Pending update purged successfully, continuing with root patching")
+                return True
+            logging.warning("- Pending update still detected after purgePendingUpdate; falling back to manual cleanup")
+            self._unmount_root_vol()
+
         clear_result = handler.clear()
 
         if self._mount_root_vol() is True and self._run_sanity_checks() is True:

@@ -102,12 +102,14 @@ class PendingUpdateHandler:
         is_offline_target: bool = False,
         data_mount: str = "",
         snapshot_mount_path: Optional[str] = None,
+        purge_tool_path: Optional[Path] = None,
     ) -> None:
         self.root_volume_identifier = root_volume_identifier
         self.xnu_major = xnu_major
         self.is_offline_target = is_offline_target
         self.data_mount = str(data_mount or "")
         self.snapshot_mount_path = snapshot_mount_path
+        self.purge_tool_path: Optional[Path] = Path(purge_tool_path) if purge_tool_path is not None else None
 
     @staticmethod
     def _query_diskutil_plist(args: list[str]) -> Optional[dict]:
@@ -501,6 +503,41 @@ class PendingUpdateHandler:
                     self._remove_path_as_root(target)
             for rel in self.DATA_UPDATE_DIR_CONTENTS:
                 self._clear_dir_contents(data_base / rel)
+
+    def purge_with_tool(self) -> bool:
+        """
+        Attempt to purge a pending macOS update via purgePendingUpdate (MSUPurgeSuspendedUpdate).
+        Must run before update daemons are stopped so MobileSoftwareUpdate XPC remains available.
+        """
+        if self.is_offline_target or self.xnu_major < os_data.os_data.big_sur:
+            return False
+        if self.purge_tool_path is None or not self.purge_tool_path.is_file():
+            logging.warning("- purgePendingUpdate binary unavailable; skipping tool-based purge")
+            return False
+
+        logging.info("- Attempting to purge pending macOS update via purgePendingUpdate")
+        try:
+            result = subprocess_wrapper.run_as_root(
+                [str(self.purge_tool_path)],
+                stdout=subprocess.PIPE,
+                stderr=subprocess.STDOUT,
+            )
+        except (OSError, subprocess.SubprocessError) as exc:
+            logging.warning(f"- Failed to execute purgePendingUpdate: {exc}")
+            return False
+
+        if result.returncode == 0:
+            if result.stdout:
+                output = result.stdout.decode("utf-8", errors="replace") if isinstance(result.stdout, bytes) else str(result.stdout)
+                for line in output.splitlines():
+                    stripped = line.strip()
+                    if stripped:
+                        logging.info(f"  - {stripped}")
+            return True
+
+        logging.warning(f"- purgePendingUpdate exited with status {result.returncode}")
+        subprocess_wrapper.log(result)
+        return False
 
     def clear(self) -> PendingUpdateClearResult:
         logging.info("- Clearing pending macOS update")

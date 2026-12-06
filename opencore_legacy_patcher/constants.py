@@ -800,6 +800,10 @@ class Constants:
     def rsrrepair_userspace_path(self):
         return self.payload_path / Path("Tools/RSRRepair")
 
+    @property
+    def purge_pending_update_path(self):
+        return self.payload_path / Path("Tools/purgePendingUpdate")
+
     # Icons
     @property
     def icns_resource_path(self):
