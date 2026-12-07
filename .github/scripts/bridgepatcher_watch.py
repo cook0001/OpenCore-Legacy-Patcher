@@ -41,13 +41,27 @@ TRACKER_TITLE = f"Third-Party Scanner Transparency Log: {UPSTREAM_TRACKER_REPO}"
 TRACKER_MARKER = "<!-- bridgepatcher-watch-tracker -->"
 DIGEST_RE = re.compile(r"<!-- bridgepatcher-watch-digest:([0-9a-f]{64}) -->")
 STATE_RE = re.compile(r"<!--\s*[a-zA-Z0-9_-]*state:([A-Za-z0-9+/=]+)\s*-->")
-TRACKER_COMMENT_RE = re.compile(r"<!--\s*[a-zA-Z0-9_-]*tracker\s*-->")
+TRACKER_COMMENT_RE = re.compile(r"<!--\s*[a-zA-Z0-9_-]*(?:tracker|lookalikes)\s*-->")
+COMPANION_PRIMARY_LINK_RE = re.compile(r"listed in #(\d+)\b", re.IGNORECASE)
 TRACKER_NAME_RE = re.compile(r"typosquat|lookalike|impersonat|watch", re.IGNORECASE)
 WORKFLOW_EXCLUDE_RE = re.compile(r"pr-gate|cleanup", re.IGNORECASE)
 WORKFLOW_PREFER_RE = re.compile(r"watch|typosquat|lookalike|impersonat|scan", re.IGNORECASE)
 SIZE_LIMIT_RE = re.compile(r"This file is larger than \d+ MB, so it couldn't be checked for malware\.?$")
 
-REPO_CHECK_FIELDS = (
+PAIR_SPECS = {
+    "bridgepatcher": {
+        "primary_marker": "<!-- bridgepatcher-tracker -->",
+        "companion_marker": "<!-- bridgepatcher-lookalikes -->",
+        "primary_label": "lookalike-tracker",
+    },
+    "upstream": {
+        "primary_marker": "<!-- upstream-typosquat-tracker -->",
+        "companion_marker": "<!-- upstream-lookalike-tracker -->",
+        "primary_label": "upstream-typosquat",
+    },
+}
+
+UPSTREAM_REPO_CHECK_FIELDS = (
     "malware",
     "fake_version",
     "version_jump",
@@ -56,7 +70,11 @@ REPO_CHECK_FIELDS = (
     "misleading_readme",
     "fake_404",
 )
-REPO_DIGEST_FIELDS = ("upstream_issue", "status") + REPO_CHECK_FIELDS + ("reasons",)
+REPO_CHECK_FIELDS = UPSTREAM_REPO_CHECK_FIELDS + (
+    "license_ignored",
+    "unofficial_version",
+)
+REPO_DIGEST_FIELDS = ("upstream_issue", "status", "source") + REPO_CHECK_FIELDS + ("what", "reasons")
 
 
 def gh_request(method: str, path: str, token: str = "", payload: dict | None = None):
@@ -117,14 +135,54 @@ def _md_code(value: object, limit: int = 360) -> str:
     return f"{fence}{pad}{text}{pad}{fence}"
 
 
+def _issue_role(issue_body: str) -> tuple[str, str] | None:
+    """Identify paired upstream tracker family and role (primary state-holder vs companion view)."""
+    body = issue_body or ""
+    for family, spec in PAIR_SPECS.items():
+        if spec["companion_marker"] in body:
+            return family, "companion"
+        if spec["primary_marker"] in body:
+            return family, "primary"
+    if "<!-- tracker-state:" in body:
+        return "bridgepatcher", "primary"
+    if "<!-- state:" in body:
+        return "upstream", "primary"
+    return None
+
+
+def _is_companion_entry(family: str, section: str, key: str, entry: dict) -> bool:
+    """Match upstream split-issue routing between primary typosquat and companion lookalike issues."""
+    if family == "bridgepatcher":
+        if section == "repos":
+            return entry.get("source") in ("fork", "impersonation", "typosquat-site")
+        if section == "sites":
+            return bool(entry.get("fork")) or entry.get("source") == "impersonation"
+        if "lookalike" in entry:
+            return bool(entry["lookalike"])
+        inner = entry.get("entry")
+        if isinstance(inner, dict):
+            inner_sec = "repos" if "/" in key and "." not in key.split("/", 1)[0] else "sites"
+            return _is_companion_entry(family, inner_sec, key, inner)
+        return False
+    if family == "upstream":
+        return bool(entry.get("fork"))
+    return False
+
+
 def _has_matching_table_row(body: str, owner_prefix: str, domain_suffix: str) -> bool:
     owner_needle = f"{owner_prefix.lower()}/"
     domain_needle = domain_suffix.lower()
+    in_details = False
     for line in (body or "").splitlines():
         stripped = line.strip()
-        if not stripped.startswith("|") or stripped.startswith("|---"):
-            continue
         low = stripped.lower()
+        if "<details" in low:
+            in_details = True
+        if "</details>" in low:
+            in_details = False
+            continue
+        if in_details or not stripped.startswith("|") or stripped.startswith("|---"):
+            continue
         if owner_needle in low or domain_needle in low:
             return True
     return False
@@ -188,6 +246,47 @@ def discover_upstream_issues(
             if isinstance(num, int):
                 discovered[num] = issue
 
+    # Companion lookalike issues render from their primary issue's state JSON even if the
+    # primary issue was auto-closed while empty; pull the paired primary issue when missing.
+    present_primaries = {
+        role[0]
+        for issue in discovered.values()
+        for role in (_issue_role(issue.get("body") or ""),)
+        if role and role[1] == "primary"
+    }
+    for issue in list(discovered.values()):
+        role = _issue_role(issue.get("body") or "")
+        if not role or role[1] != "companion" or role[0] in present_primaries:
+            continue
+        family = role[0]
+        spec = PAIR_SPECS[family]
+        primary = None
+        link_m = COMPANION_PRIMARY_LINK_RE.search(issue.get("body") or "")
+        if link_m:
+            try:
+                cand = gh_request("GET", f"/repos/{upstream_repo}/issues/{link_m.group(1)}", token)
+                if isinstance(cand, dict) and STATE_RE.search(cand.get("body") or ""):
+                    primary = cand
+            except (urllib.error.URLError, urllib.error.HTTPError, ValueError):
+                pass
+        if primary is None:
+            try:
+                lbl = urllib.parse.quote(spec["primary_label"], safe="")
+                cands = gh_request(
+                    "GET",
+                    f"/repos/{upstream_repo}/issues?labels={lbl}&state=all&per_page=10",
+                    token,
+                ) or []
+                for cand in cands:
+                    if isinstance(cand, dict) and "pull_request" not in cand and STATE_RE.search(cand.get("body") or ""):
+                        primary = cand
+                        break
+            except (urllib.error.URLError, urllib.error.HTTPError, ValueError):
+                pass
+        if primary and isinstance(primary.get("number"), int):
+            discovered[primary["number"]] = primary
+            present_primaries.add(family)
+
     return [discovered[num] for num in sorted(discovered)]
 
 
@@ -207,17 +306,50 @@ def extract_matches(
             decoded = base64.b64decode(match.group(1)).decode("utf-8")
             state = json.loads(decoded)
             if isinstance(state, dict):
+                seen = state.get("seen")
+                has_seen = isinstance(seen, dict) and any(seen.get(k) for k in ("repos", "sites", "spam"))
+                seen_repos = set(seen.get("repos") or ()) if has_seen else set()
+                seen_sites = set(seen.get("sites") or ()) if has_seen else set()
+
                 for key, val in (state.get("repos") or {}).items():
-                    if isinstance(val, dict) and _repo_matches(key, owner_prefix):
-                        repos[key] = val
+                    if not isinstance(val, dict):
+                        continue
+                    display = str(val.get("name") or key).strip()
+                    if not (_repo_matches(key, owner_prefix) or _repo_matches(display, owner_prefix)):
+                        continue
+                    if has_seen and key not in seen_repos and not str(val.get("status") or "").startswith("🔴"):
+                        handled[display] = val
+                    else:
+                        repos[display] = val
+
                 for key, val in (state.get("sites") or {}).items():
-                    if isinstance(val, dict) and _host_matches(key, domain_suffix):
-                        sites[key] = val
-                for key, val in (state.get("handled") or {}).items():
-                    if isinstance(val, dict) and (
-                        _repo_matches(key, owner_prefix) or _host_matches(key, domain_suffix)
-                    ):
-                        handled[key] = val
+                    if not isinstance(val, dict):
+                        continue
+                    display = str(val.get("name") or key).strip()
+                    if not (_host_matches(key, domain_suffix) or _host_matches(display, domain_suffix)):
+                        continue
+                    if has_seen and key not in seen_sites and not str(val.get("status") or "").startswith("🔴"):
+                        handled[display] = val
+                    else:
+                        sites[display] = val
+
+                for section_name in ("handled", "dismissed"):
+                    for key, val in (state.get(section_name) or {}).items():
+                        if not isinstance(val, dict):
+                            continue
+                        display = str(val.get("name") or key).strip()
+                        if not (
+                            _repo_matches(key, owner_prefix)
+                            or _repo_matches(display, owner_prefix)
+                            or _host_matches(key, domain_suffix)
+                            or _host_matches(display, domain_suffix)
+                        ):
+                            continue
+                        if section_name == "dismissed" and not val.get("status") and val.get("reason"):
+                            handled[display] = {**val, "status": f"dismissed: {val['reason']}"}
+                        else:
+                            handled[display] = val
+
                 return {
                     "source": "state_json",
                     "repos": dict(sorted(repos.items())),
@@ -229,11 +361,17 @@ def extract_matches(
 
     owner_needle = f"{owner_prefix.lower()}/"
     domain_needle = domain_suffix.lower()
+    in_details = False
     for line in (issue_body or "").splitlines():
         stripped = line.strip()
-        if not stripped.startswith("|") or stripped.startswith("|---"):
-            continue
         low = stripped.lower()
+        if "<details" in low:
+            in_details = True
+        if "</details>" in low:
+            in_details = False
+            continue
+        if in_details or not stripped.startswith("|") or stripped.startswith("|---"):
+            continue
         if owner_needle in low:
             repo_m = re.search(rf"`({re.escape(owner_prefix)}/[A-Za-z0-9._-]+)`", stripped, re.IGNORECASE)
             key = repo_m.group(1) if repo_m else f"{owner_prefix}/unknown"
@@ -251,6 +389,13 @@ def extract_matches(
     }
 
 
+def _insert_entry(target: dict[str, dict], key: str, value: dict, issue_num: int | None) -> None:
+    low = key.lower()
+    existing = next((k for k in target if k.lower() == low), None)
+    entry_key = key if existing is None else f"{key} (#{issue_num})"
+    target[entry_key] = value
+
+
 def extract_all_matches(
     issues: list[dict],
     owner_prefix: str = OWNER_PREFIX,
@@ -260,33 +405,103 @@ def extract_all_matches(
     all_repos: dict[str, dict] = {}
     all_sites: dict[str, dict] = {}
     all_handled: dict[str, dict] = {}
-    matched_issues: list[dict] = []
+    matched_issue_nums: set[int] = set()
     scanned_issues: list[dict] = []
     source = "state_json"
 
+    indexed: list[tuple[dict, dict, tuple[str, str] | None]] = []
+    companions: dict[str, dict] = {}
     for issue in issues:
         num = issue.get("number")
         url = issue.get("html_url") or (f"https://github.com/{UPSTREAM_TRACKER_REPO}/issues/{num}" if num else "")
         title = issue.get("title") or ""
-        scanned_issues.append({"number": num, "title": title, "html_url": url})
+        info = {"number": num, "title": title, "html_url": url}
+        scanned_issues.append(info)
+        role = _issue_role(issue.get("body") or "")
+        indexed.append((issue, info, role))
+        if role and role[1] == "companion":
+            companions[role[0]] = info
 
+    primary_decoded: set[str] = set()
+    covered_repos: dict[str, set[str]] = {}
+    covered_sites: dict[str, set[str]] = {}
+
+    # Pass 1: decode primary state-holders and standalone issues first so companion lookalike
+    # issues rendered from the same state JSON don't duplicate rows or trigger markdown fallback.
+    for issue, info, role in indexed:
+        if role and role[1] == "companion":
+            continue
         part = extract_matches(issue.get("body") or "", owner_prefix, domain_suffix)
-        if part.get("source") == "markdown_fallback" and (part.get("repos") or part.get("sites")):
+        family = role[0] if role and role[1] == "primary" else None
+        if family and part.get("source") == "state_json":
+            primary_decoded.add(family)
+            covered_repos.setdefault(family, set())
+            covered_sites.setdefault(family, set())
+        elif part.get("source") == "markdown_fallback" and (part.get("repos") or part.get("sites")):
             source = "markdown_fallback"
 
-        had_active = bool(part.get("repos") or part.get("sites"))
-        if had_active:
-            matched_issues.append({"number": num, "title": title, "html_url": url})
+        for sec, dest_map in (("repos", all_repos), ("sites", all_sites), ("handled", all_handled)):
+            for key, val in (part.get(sec) or {}).items():
+                if family and part.get("source") == "state_json":
+                    if sec == "repos" or (sec == "handled" and "/" in key and "." not in key.split("/", 1)[0]):
+                        covered_repos[family].add(key.lower())
+                    else:
+                        covered_sites[family].add(key.lower())
+                target_info = (
+                    companions[family]
+                    if family and family in companions and _is_companion_entry(family, sec, key, val)
+                    else info
+                )
+                target_num = target_info.get("number")
+                _insert_entry(
+                    dest_map,
+                    key,
+                    {**val, "upstream_issue": target_num, "upstream_issue_url": target_info.get("html_url") or ""},
+                    target_num,
+                )
+                if sec in ("repos", "sites") and isinstance(target_num, int):
+                    matched_issue_nums.add(target_num)
 
-        for key, val in (part.get("repos") or {}).items():
-            entry_key = key if key not in all_repos else f"{key} (#{num})"
-            all_repos[entry_key] = {**val, "upstream_issue": num, "upstream_issue_url": url}
-        for key, val in (part.get("sites") or {}).items():
-            entry_key = key if key not in all_sites else f"{key} (#{num})"
-            all_sites[entry_key] = {**val, "upstream_issue": num, "upstream_issue_url": url}
-        for key, val in (part.get("handled") or {}).items():
-            entry_key = key if key not in all_handled else f"{key} (#{num})"
-            all_handled[entry_key] = {**val, "upstream_issue": num, "upstream_issue_url": url}
+    # Pass 2: cross-check companion issues against decoded primary state; fall back to Markdown
+    # only if the primary state was missing/undecodable or omits a row rendered in the companion.
+    for issue, info, role in indexed:
+        if not role or role[1] != "companion":
+            continue
+        family = role[0]
+        num = info.get("number")
+        url = info.get("html_url") or ""
+        part = extract_matches(issue.get("body") or "", owner_prefix, domain_suffix)
+        cov_repos = covered_repos.get(family, set())
+        cov_sites = covered_sites.get(family, set())
+
+        if family in primary_decoded and part.get("source") == "markdown_fallback":
+            uncovered_repos = {k: v for k, v in (part.get("repos") or {}).items() if k.lower() not in cov_repos}
+            uncovered_sites = {k: v for k, v in (part.get("sites") or {}).items() if k.lower() not in cov_sites}
+            if uncovered_repos or uncovered_sites:
+                source = "markdown_fallback"
+                if isinstance(num, int):
+                    matched_issue_nums.add(num)
+                for key, val in uncovered_repos.items():
+                    _insert_entry(all_repos, key, {**val, "upstream_issue": num, "upstream_issue_url": url}, num)
+                for key, val in uncovered_sites.items():
+                    _insert_entry(all_sites, key, {**val, "upstream_issue": num, "upstream_issue_url": url}, num)
+            continue
+
+        if part.get("source") == "markdown_fallback" and (part.get("repos") or part.get("sites")):
+            source = "markdown_fallback"
+        for sec, dest_map, cov in (
+            ("repos", all_repos, cov_repos),
+            ("sites", all_sites, cov_sites),
+            ("handled", all_handled, cov_repos | cov_sites),
+        ):
+            for key, val in (part.get(sec) or {}).items():
+                if family in primary_decoded and key.lower() in cov:
+                    continue
+                _insert_entry(dest_map, key, {**val, "upstream_issue": num, "upstream_issue_url": url}, num)
+                if sec in ("repos", "sites") and isinstance(num, int):
+                    matched_issue_nums.add(num)
+
+    matched_issues = [info for info in scanned_issues if info.get("number") in matched_issue_nums]
 
     return {
         "source": source,
@@ -298,9 +513,25 @@ def extract_all_matches(
     }
 
 
+def _is_impersonation_description_false_positive(name: str, what: str) -> bool:
+    """Return True only when impersonation_watch.py fired solely on a description mention."""
+    repo_name = name.split("/", 1)[-1]
+    norm_name = re.sub(r"\s+", " ", re.sub(r"[-_]", " ", repo_name)).strip().lower()
+    if any(marker in norm_name for marker in ("bridgepatcher", "opencore legacy patcher t2", "oclp t2")):
+        return False
+    low_what = what.lower()
+    return (
+        low_what.startswith("presents itself as the project in its name/description")
+        and "; no;" in low_what
+        and "downloads outside github:" not in low_what
+    )
+
+
 def classify_repo_entry(name: str, entry: dict) -> tuple[str, list[tuple[str, str, str, str]]]:
     """Classify each triggered check on a flagged repository."""
-    if "reasons" in entry and not any(entry.get(f) for f in REPO_CHECK_FIELDS):
+    if str(entry.get("status") or "").startswith("listed (markdown fallback)") and not any(
+        entry.get(f) for f in REPO_CHECK_FIELDS
+    ):
         return (
             "needs_audit",
             [("markdown_table", "needs_audit", "Upstream state JSON missing or schema changed; verify row manually.", str(entry.get("reasons", "")))],
@@ -352,6 +583,40 @@ def classify_repo_entry(name: str, entry: dict) -> tuple[str, list[tuple[str, st
                 raw,
             ))
 
+    if not findings:
+        source = str(entry.get("source") or "").strip()
+        what = str(entry.get("what") or "").strip()
+        reasons = str(entry.get("reasons") or "").strip()
+        if source == "impersonation" and what:
+            if _is_impersonation_description_false_positive(name, what):
+                findings.append((
+                    "impersonation",
+                    "known_false_positive",
+                    "Description-only BridgePatcher compatibility mention on a non-fork companion repo; zero copied code and no off-GitHub downloads.",
+                    what,
+                ))
+            else:
+                findings.append((
+                    "impersonation",
+                    "needs_audit",
+                    "Impersonation watch match requires manual audit.",
+                    what,
+                ))
+        elif what:
+            findings.append((
+                source or "tracker_entry",
+                "needs_audit",
+                f"Flagged by `{source or 'tracker'}` watch — verify manually.",
+                what,
+            ))
+        elif reasons:
+            findings.append((
+                "listing_reason",
+                "needs_audit",
+                "Listed in upstream tracker without a known false-positive signature — verify manually.",
+                reasons,
+            ))
+
     if any(cat == "needs_audit" for _, cat, _, _ in findings):
         overall = "needs_audit"
     elif findings:
@@ -369,12 +634,23 @@ def classify_site_entry(host: str, entry: dict, owner_prefix: str = OWNER_PREFIX
     return "needs_audit", f"Site `{host}` listed without fork back-reference — verify manually."
 
 
+VOLATILE_AGE_RE = re.compile(r"\bowner account (?:is only )?\d+ days old\b", re.IGNORECASE)
+VOLATILE_PUSH_RE = re.compile(r",\s*last push \d{4}-\d{2}-\d{2}\b", re.IGNORECASE)
+
+
+def _normalize_digest_value(field: str, value: object) -> object:
+    if field in ("status", "what", "reasons") and isinstance(value, str):
+        text = VOLATILE_AGE_RE.sub("owner account <N> days old", value)
+        return VOLATILE_PUSH_RE.sub("", text)
+    return value
+
+
 def compute_digest(matches: dict) -> str:
     """Compute a deterministic digest of active findings, ignoring volatile dates."""
     canonical = {
         "source": matches.get("source", "state_json"),
         "repos": {
-            key: {field: entry.get(field, "") for field in REPO_DIGEST_FIELDS}
+            key: {field: _normalize_digest_value(field, entry.get(field, "")) for field in REPO_DIGEST_FIELDS}
             for key, entry in sorted((matches.get("repos") or {}).items())
         },
         "sites": {
@@ -454,6 +730,7 @@ def discover_latest_upstream_run(
     owner_low = owner_prefix.lower()
     domain_low = domain_suffix.lower()
 
+    comment_candidates: list[tuple[datetime.datetime, dict]] = []
     for issue in ordered_issues:
         try:
             comments = _recent_issue_comments(issue, token, upstream_repo)
@@ -476,9 +753,11 @@ def discover_latest_upstream_run(
         ]
         chosen = (targeted or bot_comments)[-1]
         ts = _parse_iso_ts(chosen.get("created_at") or "")
-        if not ts:
-            continue
+        if ts:
+            comment_candidates.append((ts, chosen))
 
+    comment_candidates.sort(key=lambda item: item[0], reverse=True)
+    for ts, chosen in comment_candidates:
         win_start = _fmt_iso_ts(ts - datetime.timedelta(hours=3))
         win_end = _fmt_iso_ts(ts + datetime.timedelta(minutes=10))
         created_q = urllib.parse.quote(f"{win_start}..{win_end}", safe="")
@@ -597,6 +876,13 @@ def explain_repo_finding(
     malware_scan_url = _upstream_script_url(run_info, "malware_tree_scan.js")
     lookalike_url = _upstream_script_url(run_info, "lookalike_malware.py")
     watch_url = _upstream_script_url(run_info, "typosquat_watch.py")
+    impersonation_url = _upstream_script_url(run_info, "impersonation_watch.py")
+
+    if field == "impersonation" and category == "known_false_positive":
+        return [
+            f"- **Root cause in upstream scanner:** `scan_repos()` in [`impersonation_watch.py`]({impersonation_url}) computes `in_meta = mentions(f\"{{cand['name']}} {{cand.get('description') or ''}}\")` via literal substring matching against `CONTENT_MARKERS` (`bridgepatcher|opencore legacy patcher t2|oclp t2`) and flags any non-fork repository where `in_meta` is non-empty, without distinguishing a companion tool listing supported patchers in its GitHub description from a project impersonation.",
+            f"- **Upstream's own verification:** `{name}` does not contain any BridgePatcher marker in its repository name, `describe_copy()` returned `no` (zero shared commits or copied files), and `off_github_downloads()` found no off-GitHub download links.",
+        ]
 
     if field == "malware" and category == "known_scanner_bug":
         items = [p.strip() for p in raw.removeprefix("malware found: ").strip().split("; ") if p.strip()]
@@ -628,6 +914,10 @@ def explain_repo_finding(
                 "- **Root cause:** Upstream tracker issue did not contain a decodable state JSON comment, so this entry was extracted via Markdown table fallback.",
                 "- **Action required:** Inspect the upstream issue table and workflow scripts manually to confirm whether the upstream state format changed or new checks fired.",
             ]
+        if field == "impersonation":
+            return [
+                f"- **Action required:** Upstream `impersonation` watch flagged `{name}` with details outside the description-only false-positive signature. Inspect the verbatim upstream output above and review [`impersonation_watch.py`]({impersonation_url}).",
+            ]
         return [
             f"- **Action required:** Upstream `{field}` fired with a message that does not match any known false-positive signature. Inspect the verbatim upstream output above, verify the flagged release/commit in `{name}`, and audit the corresponding check in [`typosquat_watch.py`]({watch_url}) / [`lookalike_malware.py`]({lookalike_url}).",
         ]
@@ -652,6 +942,53 @@ def explain_site_finding(host: str, entry: dict, category: str) -> list[str]:
     if has_report:
         bullets.append("- **Abuse-contact disclosure:** Upstream's public issue state also records registrar, DNS, and hosting abuse contacts (`report` object) for this domain.")
     return bullets
+
+
+def _applicable_check_fields(entry: dict) -> tuple[str, ...]:
+    if str(entry.get("status") or "").startswith("listed (markdown fallback)"):
+        return ()
+    if entry.get("source") == "impersonation" and not any(f in entry for f in REPO_CHECK_FIELDS):
+        return ()
+    fields = list(UPSTREAM_REPO_CHECK_FIELDS)
+    for extra in ("license_ignored", "unofficial_version"):
+        if extra in entry:
+            fields.append(extra)
+    return tuple(fields)
+
+
+def _render_verification_section(repos: dict) -> list[str]:
+    clean_names = [re.sub(r"\s+\(#\d+\)$", "", k).strip() for k in repos]
+    diag_repo = next((n for n in clean_names if n.lower().endswith("/patchcraft-diagnostics")), "")
+    has_oclp_or_default = (not clean_names) or any(not n.lower().endswith("/patchcraft-diagnostics") for n in clean_names)
+
+    lines = ["", "## Independent Verification & Build Provenance", ""]
+    if diag_repo:
+        lines.extend([
+            f"All source code in `{diag_repo}` is public, and every release `.dmg` / `.zip` (`PatchCraft Diagnostics.app`) is Apple Developer ID signed and notarized with `SHA256SUMS.txt`:",
+            "",
+            "```bash",
+            "shasum -a 256 -c --ignore-missing SHA256SUMS.txt",
+            'codesign --verify --deep --strict --verbose=2 "PatchCraft Diagnostics.app"',
+            'spctl --assess --type execute -vv "PatchCraft Diagnostics.app"',
+            'xcrun stapler validate "PatchCraft Diagnostics.app"',
+            "xcrun stapler validate PatchCraft-Diagnostics-*-universal2.dmg",
+            "```",
+            "",
+        ])
+    if has_oclp_or_default:
+        lines.extend([
+            f"All source code in `{TARGET_REPO}` is public and every release binary is Apple Developer ID signed and notarized with `SHA256SUMS.txt` and GitHub SLSA build provenance attestations (`oclp.patchcraft.dev` / `ocpbp.patchcraft.dev`):",
+            "",
+            "```bash",
+            "shasum -a 256 -c --ignore-missing SHA256SUMS.txt",
+            "pkgutil --check-signature OpenCore-Patcher.pkg",
+            "spctl --assess --type install -vv OpenCore-Patcher.pkg",
+            "xcrun stapler validate OpenCore-Patcher.pkg",
+            f"gh attestation verify OpenCore-Patcher.pkg --repo {TARGET_REPO}",
+            "```",
+            "",
+        ])
+    return lines
 
 
 def _issue_link_list(issues: list[dict]) -> str:
@@ -717,7 +1054,9 @@ def render_issue_body(matches: dict, run_info: dict, digest: str, checked_at: st
             issue_cell = f"[#{num}]({url})" if num and url else (f"#{num}" if num else "—")
             status = _md_cell(entry.get("status") or "listed", 80)
             if not findings:
-                lines.append(f"| `{name}` | {issue_cell} | {status} | — | `informational` | {_md_cell(entry.get('reasons'))} |")
+                lines.append(
+                    f"| `{name}` | {issue_cell} | {status} | — | `informational` | {_md_cell(entry.get('what') or entry.get('reasons'))} |"
+                )
                 continue
             for field, cat, note, raw in findings:
                 lines.append(
@@ -752,13 +1091,17 @@ def render_issue_body(matches: dict, run_info: dict, digest: str, checked_at: st
             issue_ref = f" (Upstream Issue [#{num}]({url}))" if num and url else ""
             lines.append(f"### Repository: `{name}`{issue_ref}")
             lines.append("")
-            clean_checks = [f"`{f}`" for f in REPO_CHECK_FIELDS if not str(entry.get(f) or "").strip()]
-            if (clean_checks and "reasons" not in entry) or any(entry.get(f) for f in REPO_CHECK_FIELDS):
-                lines.append(f"- **Checks that passed cleanly:** {', '.join(clean_checks) if clean_checks else 'none'}")
+            meta_lines: list[str] = []
+            applicable = _applicable_check_fields(entry)
+            clean_checks = [f"`{f}`" for f in applicable if not str(entry.get(f) or "").strip()]
+            if applicable:
+                meta_lines.append(f"- **Checks that passed cleanly:** {', '.join(clean_checks) if clean_checks else 'none'}")
             asset_summary = _release_assets_summary(entry)
             if asset_summary:
-                lines.append(f"- **Upstream release-asset verification:** {asset_summary}")
-            lines.append("")
+                meta_lines.append(f"- **Upstream release-asset verification:** {asset_summary}")
+            if meta_lines:
+                lines.extend(meta_lines)
+                lines.append("")
             for field, cat, _, raw in findings:
                 lines.append(f"#### Check: `{field}` — `{cat}`")
                 lines.append("")
@@ -791,21 +1134,7 @@ def render_issue_body(matches: dict, run_info: dict, digest: str, checked_at: st
             suffix = f" (issue #{num})" if num else ""
             lines.append(f"- `{key}`{suffix} ({_md_cell(entry.get('status'), 80)})")
 
-    lines.extend([
-        "",
-        "## Independent Verification & Build Provenance",
-        "",
-        "All source code in this repository is public and every release binary is Apple Developer ID signed and notarized with `SHA256SUMS.txt` and GitHub SLSA build provenance attestations (`oclp.patchcraft.dev` / `ocpbp.patchcraft.dev`):",
-        "",
-        "```bash",
-        "shasum -a 256 -c --ignore-missing SHA256SUMS.txt",
-        "pkgutil --check-signature OpenCore-Patcher.pkg",
-        "spctl --assess --type install -vv OpenCore-Patcher.pkg",
-        "xcrun stapler validate OpenCore-Patcher.pkg",
-        f"gh attestation verify OpenCore-Patcher.pkg --repo {TARGET_REPO}",
-        "```",
-        "",
-    ])
+    lines.extend(_render_verification_section(repos))
     return "\n".join(lines)
 
 

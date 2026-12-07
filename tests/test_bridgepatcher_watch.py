@@ -433,6 +433,381 @@ class BridgePatcherWatchTests(unittest.TestCase):
         self.assertIn("**Action required:**", audit_body)
         self.assertIn("ClamAV: code/foo.py: Win.Test", audit_body)
 
+    def test_paired_bridgepatcher_lookalike_issue_routes_from_primary_state_without_fallback(self) -> None:
+        state_776 = {
+            "repos": {
+                "cook0001/patchcraft-diagnostics": {
+                    "first_seen": "2026-12-07",
+                    "last_seen": "2026-12-07",
+                    "name": "cook0001/PatchCraft-Diagnostics",
+                    "source": "impersonation",
+                    "status": "⚠️ possible impersonation",
+                    "what": (
+                        "presents itself as the project in its name/description, README; "
+                        "no; not a GitHub fork; owner account 2116 days old, last push 2026-12-06"
+                    ),
+                    "request": "— (report it: **Report repository** in its sidebar)",
+                }
+            },
+            "sites": {},
+            "articles": {},
+            "dismissed": {
+                "cook0001/old-companion": {
+                    "name": "cook0001/Old-Companion",
+                    "reason": "false positive (#990)",
+                    "on": "2026-12-06",
+                    "by": "label",
+                    "lookalike": True,
+                }
+            },
+        }
+        body_952 = (
+            "Repositories and websites that imitate the name are listed in #776.\n\n"
+            "| Repository | Status | What we found | Rename request | License notice | First seen | Last seen |\n"
+            "|---|---|---|---|---|---|---|\n"
+            "| `cook0001/PatchCraft-Diagnostics` | ⚠️ possible impersonation | presents itself as the project in its name/description, README; no; not a GitHub fork; owner account 2116 days old, last push 2026-12-06 | — | — | 2026-12-07 | 2026-12-07 |\n"
+            "\n<!-- bridgepatcher-lookalikes -->"
+        )
+        issues = [
+            {
+                "number": 776,
+                "title": "Typosquatting",
+                "html_url": "https://github.com/bridgepatcher/BridgePatcher/issues/776",
+                "body": f"<!-- bridgepatcher-tracker -->\n{_encode_state(state_776, prefix='tracker-state')}",
+            },
+            {
+                "number": 952,
+                "title": "Lookalikes",
+                "html_url": "https://github.com/bridgepatcher/BridgePatcher/issues/952",
+                "body": body_952,
+            },
+        ]
+        matches = bw.extract_all_matches(issues)
+        self.assertEqual(matches["source"], "state_json")
+        self.assertEqual(list(matches["repos"].keys()), ["cook0001/PatchCraft-Diagnostics"])
+        entry = matches["repos"]["cook0001/PatchCraft-Diagnostics"]
+        self.assertEqual(entry["upstream_issue"], 952)
+        self.assertEqual([i["number"] for i in matches["matched_issues"]], [952])
+        self.assertEqual([i["number"] for i in matches["scanned_issues"]], [776, 952])
+        self.assertIn("cook0001/Old-Companion", matches["handled"])
+        self.assertEqual(matches["handled"]["cook0001/Old-Companion"]["upstream_issue"], 952)
+        self.assertEqual(matches["handled"]["cook0001/Old-Companion"]["status"], "dismissed: false positive (#990)")
+
+        overall, findings = bw.classify_repo_entry("cook0001/PatchCraft-Diagnostics", entry)
+        self.assertEqual(overall, "known_false_positive")
+        self.assertEqual(len(findings), 1)
+        self.assertEqual(findings[0][0], "impersonation")
+        self.assertEqual(findings[0][1], "known_false_positive")
+
+        run_info = {
+            "id": 47909829505,
+            "run_number": 52,
+            "workflow_name": "Impersonation watch",
+            "workflow_path": ".github/workflows/impersonation-watch.yml",
+            "head_sha": "b1f54a3f7ceb7bca80448d9729941e12ad206324",
+            "html_url": "https://github.com/bridgepatcher/BridgePatcher/actions/runs/47909829505",
+            "created_at": "2026-12-07T20:18:22Z",
+            "updated_at": "2026-12-07T20:20:15Z",
+            "conclusion": "success",
+            "event": "schedule",
+            "matched_via": "bot_comment_window",
+        }
+        body = bw.render_issue_body(matches, run_info, "c" * 64, "2026-12-07T23:00:00Z")
+        self.assertIn("**Status:** Active false-positive listing", body)
+        self.assertIn("**Extraction mode:** `state_json`", body)
+        self.assertNotIn("Maintainer audit required", body)
+        self.assertNotIn("Checks that passed cleanly", body)
+        self.assertIn("impersonation_watch.py", body)
+        self.assertIn("PatchCraft-Diagnostics-*-universal2.dmg", body)
+        self.assertNotIn("OpenCore-Patcher.pkg", body)
+
+        both_matches = {
+            **matches,
+            "repos": {
+                **matches["repos"],
+                "cook0001/OpenCore-Legacy-Patcher": {
+                    "upstream_issue": 615,
+                    "upstream_issue_url": "https://github.com/bridgepatcher/BridgePatcher/issues/615",
+                    "status": "active",
+                    "malware": "malware found: release/a.zip: a.zip: This file is larger than 200 MB, so it couldn't be checked for malware.",
+                },
+            },
+        }
+        both_body = bw.render_issue_body(both_matches, run_info, "d" * 64, "2026-12-07T23:00:00Z")
+        self.assertIn("PatchCraft-Diagnostics-*-universal2.dmg", both_body)
+        self.assertIn("OpenCore-Patcher.pkg", both_body)
+
+        cleared_body = bw.render_issue_body(
+            {**matches, "repos": {}, "sites": {}, "matched_issues": []},
+            run_info,
+            "e" * 64,
+            "2026-12-07T23:00:00Z",
+        )
+        self.assertIn("OpenCore-Patcher.pkg", cleared_body)
+        self.assertNotIn("PatchCraft-Diagnostics-*-universal2.dmg", cleared_body)
+
+    def test_paired_upstream_fork_issue_and_seen_filtering(self) -> None:
+        state_615 = {
+            "repos": {
+                "cook0001/OpenCore-Legacy-Patcher": {
+                    "fork": True,
+                    "status": "🟢 active",
+                    "malware": (
+                        "malware found: release/a.zip: a.zip: This file is larger than 200 MB, "
+                        "so it couldn't be checked for malware."
+                    ),
+                },
+                "cook0001/Old-Resolved-Repo": {
+                    "fork": False,
+                    "status": "🟢 active · no longer matches",
+                    "reasons": "former name",
+                },
+            },
+            "sites": {
+                "oclp.patchcraft.dev": {
+                    "fork": True,
+                    "status": "🟢 online",
+                    "title": "OCLP · site of 'cook0001/OpenCore-Legacy-Patcher'",
+                    "downloads": "github.com/cook0001",
+                }
+            },
+            "seen": {
+                "repos": ["cook0001/OpenCore-Legacy-Patcher"],
+                "sites": ["oclp.patchcraft.dev"],
+                "spam": [],
+            },
+        }
+        body_954 = (
+            "Sites and repositories that imitate the name are listed in #615.\n"
+            "| `cook0001/OpenCore-Legacy-Patcher` | malicious |\n"
+            "| `oclp.patchcraft.dev` | online |\n"
+            "<!-- upstream-lookalike-tracker -->"
+        )
+        issues = [
+            {
+                "number": 615,
+                "title": "Fake OCLP",
+                "html_url": "https://github.com/bridgepatcher/BridgePatcher/issues/615",
+                "body": f"<!-- upstream-typosquat-tracker -->\n{_encode_state(state_615, prefix='state')}",
+            },
+            {
+                "number": 954,
+                "title": "Lookalike forks",
+                "html_url": "https://github.com/bridgepatcher/BridgePatcher/issues/954",
+                "body": body_954,
+            },
+        ]
+        matches = bw.extract_all_matches(issues)
+        self.assertEqual(matches["source"], "state_json")
+        self.assertEqual(list(matches["repos"].keys()), ["cook0001/OpenCore-Legacy-Patcher"])
+        self.assertEqual(matches["repos"]["cook0001/OpenCore-Legacy-Patcher"]["upstream_issue"], 954)
+        self.assertEqual(matches["sites"]["oclp.patchcraft.dev"]["upstream_issue"], 954)
+        self.assertIn("cook0001/Old-Resolved-Repo", matches["handled"])
+        self.assertEqual([i["number"] for i in matches["matched_issues"]], [954])
+
+    def test_companion_uncovered_row_still_triggers_markdown_fallback_audit(self) -> None:
+        state_776 = {"repos": {}, "sites": {}, "articles": {}, "dismissed": {}}
+        body_952 = (
+            "| `cook0001/Uncovered-Repo` | ⚠️ possible impersonation | unlisted in state |\n"
+            "<!-- bridgepatcher-lookalikes -->"
+        )
+        issues = [
+            {
+                "number": 776,
+                "title": "Typosquatting",
+                "html_url": "https://github.com/bridgepatcher/BridgePatcher/issues/776",
+                "body": f"<!-- bridgepatcher-tracker -->\n{_encode_state(state_776, prefix='tracker-state')}",
+            },
+            {
+                "number": 952,
+                "title": "Lookalikes",
+                "html_url": "https://github.com/bridgepatcher/BridgePatcher/issues/952",
+                "body": body_952,
+            },
+        ]
+        matches = bw.extract_all_matches(issues)
+        self.assertEqual(matches["source"], "markdown_fallback")
+        self.assertIn("cook0001/Uncovered-Repo", matches["repos"])
+        overall, findings = bw.classify_repo_entry("cook0001/Uncovered-Repo", matches["repos"]["cook0001/Uncovered-Repo"])
+        self.assertEqual(overall, "needs_audit")
+        self.assertEqual(findings[0][0], "markdown_table")
+
+    def test_discover_upstream_issues_fetches_closed_primary_for_open_companion(self) -> None:
+        companion_952 = {
+            "number": 952,
+            "title": "Lookalikes of BridgePatcher",
+            "html_url": "https://github.com/bridgepatcher/BridgePatcher/issues/952",
+            "body": "Repositories that imitate the name are listed in #776.\n<!-- bridgepatcher-lookalikes -->",
+            "labels": [{"name": "bridgepatcher-lookalikes"}],
+        }
+        closed_primary_776 = {
+            "number": 776,
+            "state": "closed",
+            "title": "Typosquatting",
+            "html_url": "https://github.com/bridgepatcher/BridgePatcher/issues/776",
+            "body": "<!-- bridgepatcher-tracker -->\n<!-- tracker-state:e30= -->",
+            "labels": [{"name": "lookalike-tracker"}],
+        }
+
+        def fake_gh(method, path, token="", payload=None):
+            if path.startswith("/search/issues"):
+                return {"items": [companion_952]}
+            if "creator=github-actions" in path:
+                return [companion_952]
+            if path == "/repos/bridgepatcher/BridgePatcher/issues/776":
+                return closed_primary_776
+            return {}
+
+        with patch.object(bw, "gh_request", side_effect=fake_gh):
+            issues = bw.discover_upstream_issues(token="tok")
+
+        self.assertEqual([i["number"] for i in issues], [776, 952])
+
+    def test_impersonation_and_tracker_schema_classification_boundaries(self) -> None:
+        fp_overall, _ = bw.classify_repo_entry(
+            "cook0001/PatchCraft-Diagnostics",
+            {
+                "source": "impersonation",
+                "what": "presents itself as the project in its name/description, README; no; not a GitHub fork; owner account 2116 days old, last push 2026-12-06",
+            },
+        )
+        self.assertEqual(fp_overall, "known_false_positive")
+
+        for name, entry in (
+            (
+                "cook0001/BridgePatcher-Tools",
+                {
+                    "source": "impersonation",
+                    "what": "presents itself as the project in its name/description; no; not a GitHub fork; owner account 100 days old",
+                },
+            ),
+            (
+                "cook0001/PatchCraft-Diagnostics",
+                {
+                    "source": "impersonation",
+                    "what": "presents itself as the project in its name/description; yes, copied at 'abc123'; not a GitHub fork; owner account 100 days old",
+                },
+            ),
+            (
+                "cook0001/PatchCraft-Diagnostics",
+                {
+                    "source": "impersonation",
+                    "what": "presents itself as the project in its name/description; no; not a GitHub fork; downloads outside GitHub: evil.example; owner account 100 days old",
+                },
+            ),
+            (
+                "cook0001/Some-Copy",
+                {
+                    "source": "typosquat",
+                    "what": "likely unintentional: uses former name",
+                },
+            ),
+            (
+                "cook0001/Some-Copy",
+                {
+                    "license_ignored": "still breaks the license after 5 days",
+                },
+            ),
+        ):
+            overall, findings = bw.classify_repo_entry(name, entry)
+            self.assertEqual(overall, "needs_audit", msg=(name, entry))
+            self.assertTrue(findings)
+
+    def test_digest_ignores_volatile_owner_age_and_last_push_but_tracks_what_changes(self) -> None:
+        base = {
+            "source": "state_json",
+            "repos": {
+                "cook0001/PatchCraft-Diagnostics": {
+                    "upstream_issue": 952,
+                    "status": "⚠️ possible impersonation",
+                    "source": "impersonation",
+                    "what": "presents itself as the project in its name/description, README; no; not a GitHub fork; owner account 2116 days old, last push 2026-12-06",
+                }
+            },
+            "sites": {},
+            "handled": {},
+        }
+        next_day = {
+            **base,
+            "repos": {
+                "cook0001/PatchCraft-Diagnostics": {
+                    **base["repos"]["cook0001/PatchCraft-Diagnostics"],
+                    "what": "presents itself as the project in its name/description, README; no; not a GitHub fork; owner account 2117 days old, last push 2026-12-07",
+                }
+            },
+        }
+        changed = {
+            **base,
+            "repos": {
+                "cook0001/PatchCraft-Diagnostics": {
+                    **base["repos"]["cook0001/PatchCraft-Diagnostics"],
+                    "what": "presents itself as the project in its name/description, README; no; not a GitHub fork; downloads outside GitHub: evil.example; owner account 2117 days old, last push 2026-12-07",
+                }
+            },
+        }
+        self.assertEqual(bw.compute_digest(base), bw.compute_digest(next_day))
+        self.assertNotEqual(bw.compute_digest(base), bw.compute_digest(changed))
+
+    def test_markdown_fallback_skips_collapsed_details_sections(self) -> None:
+        body = (
+            "### Repositories (0)\n"
+            "None right now.\n\n"
+            "<details><summary>Dismissed or handled (1)</summary>\n\n"
+            "| Name | Why | Since |\n"
+            "|---|---|---|\n"
+            "| `cook0001/PatchCraft-Diagnostics` | false positive | 2026-12-07 |\n\n"
+            "</details>\n"
+        )
+        matches = bw.extract_matches(body)
+        self.assertEqual(matches["repos"], {})
+        self.assertFalse(bw._has_matching_table_row(body, "cook0001", "patchcraft.dev"))
+
+    def test_discover_latest_upstream_run_prefers_newest_bot_comment_across_issues(self) -> None:
+        issues = [
+            {"number": 615, "comments": 1, "html_url": "https://github.com/bridgepatcher/BridgePatcher/issues/615"},
+            {"number": 952, "comments": 1, "html_url": "https://github.com/bridgepatcher/BridgePatcher/issues/952"},
+        ]
+        matches = {"matched_issues": [{"number": 615}, {"number": 952}]}
+
+        def fake_gh(method, path, token="", payload=None):
+            if "/issues/615/comments" in path:
+                return [{
+                    "user": {"type": "Bot", "login": "github-actions[bot]"},
+                    "created_at": "2026-12-05T02:50:00Z",
+                    "html_url": "https://github.com/bridgepatcher/BridgePatcher/issues/615#issuecomment-1",
+                    "body": "cook0001 old listing",
+                }]
+            if "/issues/952/comments" in path:
+                return [{
+                    "user": {"type": "Bot", "login": "github-actions[bot]"},
+                    "created_at": "2026-12-07T20:20:12Z",
+                    "html_url": "https://github.com/bridgepatcher/BridgePatcher/issues/952#issuecomment-2",
+                    "body": "cook0001/PatchCraft-Diagnostics",
+                }]
+            if "/actions/runs?" in path and "2026-12-07" in path:
+                return {
+                    "workflow_runs": [{
+                        "id": 47909829505,
+                        "run_number": 52,
+                        "name": "Impersonation watch",
+                        "path": ".github/workflows/impersonation-watch.yml",
+                        "head_sha": "b1f54a3f7ceb",
+                        "html_url": "https://github.com/bridgepatcher/BridgePatcher/actions/runs/47909829505",
+                        "created_at": "2026-12-07T20:18:22Z",
+                        "updated_at": "2026-12-07T20:20:15Z",
+                        "conclusion": "success",
+                        "status": "completed",
+                        "event": "schedule",
+                    }]
+                }
+            return {}
+
+        with patch.object(bw, "gh_request", side_effect=fake_gh):
+            run = bw.discover_latest_upstream_run(issues, matches, token="tok")
+
+        self.assertEqual(run["id"], 47909829505)
+        self.assertEqual(run["workflow_path"], ".github/workflows/impersonation-watch.yml")
+
 
 if __name__ == "__main__":
     unittest.main()
