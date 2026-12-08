@@ -17,7 +17,7 @@ install_linux_stubs_if_needed()
 
 from opencore_legacy_patcher import constants  # noqa: E402
 from opencore_legacy_patcher.detections import device_probe  # noqa: E402
-from opencore_legacy_patcher.efi_builder import graphics_audio, support  # noqa: E402
+from opencore_legacy_patcher.efi_builder import graphics_audio, misc, support  # noqa: E402
 from opencore_legacy_patcher.efi_builder.networking import wireless  # noqa: E402
 
 
@@ -123,6 +123,132 @@ class EfiBuilderRegressionTests(unittest.TestCase):
 
             self.assertTrue((c.kexts_path / "RestrictEvents.kext").is_dir())
             self.assertFalse((c.kexts_path / "RestrictEvents.kext.dSYM").exists())
+
+    def test_angle_smbios_blacklist_boundaries(self):
+        check = misc.BuildMiscellaneous._is_angle_blacklisted_smbios
+        for blocked in [
+            "MacBookAir5,2",
+            "MacBookAir7,2",
+            "MacBookPro9,1",
+            "MacBookPro11,5",
+            "MacBookPro12,1",
+            "MacBook8,1",
+            "MacBook8,1_v2",
+            "Macmini6,2",
+            "Macmini7,1",
+            "iMac12,2",
+            "iMac15,1",
+            "iMac16,2",
+        ]:
+            self.assertTrue(check(blocked), f"Expected {blocked} to be blacklisted by ANGLE")
+
+        for allowed in [
+            "MacBookAir8,1",
+            "MacBookPro13,1",
+            "MacBookPro14,3",
+            "MacBook9,1",
+            "Macmini8,1",
+            "iMac17,1",
+            "iMac18,3",
+            "iMacPro1,1",
+            "MacPro5,1",
+            "MacPro6,1",
+            "MacPro7,1",
+        ]:
+            self.assertFalse(check(allowed), f"Expected {allowed} not to be blacklisted by ANGLE")
+
+    def _run_misc_revpatch(self, model: str, *, serial_settings: str = "Minimal", override_smbios: str = "Default",
+                           custom_model: bool = False, gpus=None, imac_vendor: str = "None") -> tuple[list[str], dict]:
+        with tempfile.TemporaryDirectory() as tmp:
+            c, config = _setup_temp_build_tree(tmp)
+            c.serial_settings = serial_settings
+            c.override_smbios = override_smbios
+            c.custom_model = custom_model
+            c.imac_vendor = imac_vendor
+            c.computer = types.SimpleNamespace(
+                gpus=gpus or [],
+                internal_keyboard_type=None,
+                trackpad_type=None,
+                pcie_webcam=False,
+                wifi=None,
+            )
+            c.fu_status = False
+            misc.BuildMiscellaneous(model, c, config)
+            nvram = config["NVRAM"]["Add"]["4D1FDA02-38C7-4A6A-9CC6-4BCCA8B30102"]
+            tokens = nvram.get("revpatch", "").split(",") if nvram.get("revpatch") else []
+            return tokens, config
+
+    def test_misc_revpatch_angle_and_mtl2_matrix(self):
+        haswell = device_probe.Intel(0x8086, 0x0D26, class_code=0x030000)
+        kepler = device_probe.NVIDIA(0x10DE, 0x0FE9, class_code=0x030000)
+        amd_gcn = device_probe.AMD(0x1002, 0x6810, class_code=0x030000)
+        amd_polaris = device_probe.AMD(0x1002, 0x67DF, class_code=0x030000)
+        skylake = device_probe.Intel(0x8086, 0x1926, class_code=0x030000)
+
+        # Pre-2016 SMBIOS + Mac1 GPUs under Minimal spoofing -> both angle and mtl2
+        tokens, config = self._run_misc_revpatch("MacBookPro11,3", serial_settings="Minimal", gpus=[haswell, kepler])
+        self.assertIn("angle", tokens)
+        self.assertIn("mtl2", tokens)
+        self.assertTrue(
+            support.BuildSupport("MacBookPro11,3", constants.Constants(), config)
+            .get_kext_by_bundle_path("RestrictEvents.kext")["Enabled"]
+        )
+
+        # Moderate spoofing bumps MacBookPro11,3 -> MacBookPro14,3 (not SMBIOS-blacklisted), still needs mtl2
+        tokens, _ = self._run_misc_revpatch("MacBookPro11,3", serial_settings="Moderate", gpus=[haswell, kepler])
+        self.assertNotIn("angle", tokens)
+        self.assertIn("mtl2", tokens)
+
+        # Moderate spoofing with explicit pre-2016 override_smbios still needs angle
+        tokens, _ = self._run_misc_revpatch(
+            "MacBookPro11,3", serial_settings="Moderate", override_smbios="MacBookPro11,5", gpus=[haswell, kepler]
+        )
+        self.assertIn("angle", tokens)
+        self.assertIn("mtl2", tokens)
+
+        # Pre-2016 SMBIOS with AMD Mac2 GPU -> angle only, no mtl2
+        tokens, _ = self._run_misc_revpatch("iMac15,1", serial_settings="Minimal", gpus=[amd_gcn])
+        self.assertIn("angle", tokens)
+        self.assertNotIn("mtl2", tokens)
+
+        # MacPro6,1 with AMD FirePro (Mac2) -> neither angle nor mtl2
+        tokens, _ = self._run_misc_revpatch("MacPro6,1", serial_settings="Minimal", gpus=[amd_gcn])
+        self.assertNotIn("angle", tokens)
+        self.assertNotIn("mtl2", tokens)
+
+        # MacPro5,1 local with Kepler -> mtl2 only; local with Polaris -> neither; external -> mtl2
+        tokens, _ = self._run_misc_revpatch("MacPro5,1", serial_settings="Minimal", gpus=[kepler])
+        self.assertNotIn("angle", tokens)
+        self.assertIn("mtl2", tokens)
+
+        tokens, _ = self._run_misc_revpatch("MacPro5,1", serial_settings="Minimal", gpus=[amd_polaris])
+        self.assertNotIn("angle", tokens)
+        self.assertNotIn("mtl2", tokens)
+
+        tokens, _ = self._run_misc_revpatch("MacPro5,1", serial_settings="Minimal", custom_model=True)
+        self.assertNotIn("angle", tokens)
+        self.assertIn("mtl2", tokens)
+
+        # iMac12,2 external build with MXM Nvidia Kepler -> both angle and mtl2
+        tokens, _ = self._run_misc_revpatch("iMac12,2", serial_settings="Minimal", custom_model=True, imac_vendor="Nvidia")
+        self.assertIn("angle", tokens)
+        self.assertIn("mtl2", tokens)
+
+        # Skylake MacBookPro13,1 (2016+, Mac2) -> neither angle nor mtl2
+        tokens, _ = self._run_misc_revpatch("MacBookPro13,1", serial_settings="Minimal", gpus=[skylake])
+        self.assertNotIn("angle", tokens)
+        self.assertNotIn("mtl2", tokens)
+
+    def test_restrictevents_anglefix_archives_present(self):
+        c = constants.Constants()
+        self.assertEqual(c.restrictevents_version, "1.1.7-AngleFix")
+        for dbg in (False, True):
+            c.kext_debug = dbg
+            self.assertTrue(c.restrictevents_path.is_file(), f"Missing {c.restrictevents_path}")
+            with zipfile.ZipFile(c.restrictevents_path) as zf:
+                names = set(zf.namelist())
+                self.assertIn("RestrictEvents.kext/Contents/Info.plist", names)
+                self.assertIn("RestrictEvents.kext/Contents/MacOS/RestrictEvents", names)
 
 
 if __name__ == "__main__":

@@ -466,6 +466,10 @@ class Phase5PackagingAndCITests(unittest.TestCase):
             self.assertEqual(run_mock.call_count, 2)
             self.assertEqual(sleep_mock.call_count, 0)
 
+    def test_notify_patchcraft_site_skips_test_release_tags(self):
+        wf = (REPO_ROOT / ".github/workflows/notify-patchcraft-site.yml").read_text(encoding="utf-8")
+        self.assertIn("!contains(github.event.release.tag_name, '-test')", wf)
+
 
 if __name__ == "__main__":
     unittest.main()

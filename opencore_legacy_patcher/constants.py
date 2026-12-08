@@ -46,7 +46,7 @@ class Constants:
         self.airportbcrmfixup_version:   str = "2.2.1"  #      AirPortBrcmFixup
         self.nvmefix_version:            str = "1.1.3-PMFix"  # NVMeFix (fixes initActivePM kalloc.16 overflow)
         self.applealc_version:           str = "1.6.3-Jazzzny" # AppleALC, modified to add support for older models
-        self.restrictevents_version:     str = "1.1.7"  #      RestrictEvents
+        self.restrictevents_version:     str = "1.1.7-AngleFix"  # RestrictEvents (ANGLE SMBIOS and MTLGPUFamilyMac1 bypass)
         self.featureunlock_version:      str = "1.1.8"  #      FeatureUnlock
         self.debugenhancer_version:      str = "1.1.1"  #      DebugEnhancer
         self.cpufriend_version:          str = "1.3.0"  #      CPUFriend
