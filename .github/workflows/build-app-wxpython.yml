@@ -12,7 +12,11 @@ on:
       - main
   workflow_dispatch:
   release:
-    types: [published, prereleased]
+    types: [published]
+
+concurrency:
+  group: build-app-wxpython-${{ github.ref }}
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
 
 jobs:
   build-app-wxpython:
@@ -244,7 +248,7 @@ jobs:
           retention-days: 3
 
       - name: Attach Assets to Published GitHub Release
-        if: github.event_name == 'release' && (github.event.action == 'published' || github.event.action == 'prereleased')
+        if: github.event_name == 'release' && github.event.action == 'published'
         env:
           GH_TOKEN: ${{ github.token }}
         run: |
