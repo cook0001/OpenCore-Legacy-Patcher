@@ -422,6 +422,50 @@ class Phase5PackagingAndCITests(unittest.TestCase):
             self.assertIn("detach", [str(x) for x in run_mock.call_args_list[0].args[0]])
             self.assertIn("/bin/rm", [str(x) for x in run_mock.call_args_list[2].args[0]])
 
+    def test_sign_notarize_retries_transient_upload_timeout_and_rejects_invalid_immediately(self):
+        from ci_tooling.build_modules.sign_notarize import SignAndNotarize
+
+        with tempfile.TemporaryDirectory() as tmp:
+            pkg = Path(tmp) / "AutoPkg-Assets.pkg"
+            pkg.write_bytes(b"pkg")
+
+            sn = SignAndNotarize(
+                path=pkg,
+                signing_identity="Developer ID Installer: Example",
+                notarization_keychain_profile="AppSign",
+            )
+
+            # Transient S3 connect timeout retries and succeeds on second attempt, then staples.
+            transient_results = [
+                types.SimpleNamespace(returncode=1, stdout="", stderr="Error: abortedUpload(..., error: HTTPClientError.connectTimeout)"),
+                types.SimpleNamespace(returncode=0, stdout="  id: abc-123\n  status: Accepted\n", stderr=""),
+                types.SimpleNamespace(returncode=0, stdout="The staple and validate action worked!\n", stderr=""),
+            ]
+            with (
+                mock.patch("ci_tooling.build_modules.sign_notarize.subprocess.run", side_effect=transient_results) as run_mock,
+                mock.patch("ci_tooling.build_modules.sign_notarize.time.sleep") as sleep_mock,
+            ):
+                sn._notarize_and_staple(["--keychain-profile", "AppSign"])
+
+            self.assertEqual(run_mock.call_count, 3)
+            sleep_mock.assert_called_once_with(15)
+
+            # Real notarization rejection (has submission id) must NOT retry and fetches notarytool log.
+            invalid_results = [
+                types.SimpleNamespace(returncode=0, stdout="  id: sub-999\n  status: Invalid\n", stderr=""),
+                types.SimpleNamespace(returncode=0, stdout='{"status": "Invalid", "issues": []}', stderr=""),
+            ]
+            with (
+                mock.patch("ci_tooling.build_modules.sign_notarize.subprocess.run", side_effect=invalid_results) as run_mock,
+                mock.patch("ci_tooling.build_modules.sign_notarize.time.sleep") as sleep_mock,
+            ):
+                with self.assertRaises(RuntimeError) as ctx:
+                    sn._notarize_and_staple(["--keychain-profile", "AppSign"])
+
+            self.assertIn('"status": "Invalid"', str(ctx.exception))
+            self.assertEqual(run_mock.call_count, 2)
+            self.assertEqual(sleep_mock.call_count, 0)
+
 
 if __name__ == "__main__":
     unittest.main()

@@ -4,6 +4,7 @@ sign_notarize.py: Sign, notarize, and staple a macOS binary, app bundle, or inst
 
 import subprocess
 import tempfile
+import time
 
 from pathlib import Path
 
@@ -12,6 +13,21 @@ import macos_pkg_builder.utilities.signing
 
 
 class SignAndNotarize:
+
+    _SUBMIT_MAX_ATTEMPTS = 3
+    _SUBMIT_BACKOFF_SECONDS = 15
+    _TRANSIENT_SUBMIT_MARKERS = (
+        "abortedupload",
+        "connecttimeout",
+        "httpclienterror",
+        "nsurlerrordomain",
+        "timed out",
+        "connection reset",
+        "temporarily unavailable",
+        "502 bad gateway",
+        "503 service unavailable",
+        "504 gateway timeout",
+    )
 
     def __init__(
         self,
@@ -53,6 +69,14 @@ class SignAndNotarize:
         return ""
 
 
+    @classmethod
+    def _is_transient_submit_error(cls, submission_id: str, detail: str) -> bool:
+        if submission_id:
+            return False
+        lowered = detail.lower()
+        return any(marker in lowered for marker in cls._TRANSIENT_SUBMIT_MARKERS)
+
+
     def _notarize_and_staple(self, auth_args: list[str]) -> None:
         print(f"Notarizing {self._path.name}")
         is_pkg = self._path.name.endswith(".pkg")
@@ -72,15 +96,27 @@ class SignAndNotarize:
                 if prep.returncode != 0:
                     raise RuntimeError(f"Failed to archive {self._path} for notarization: {prep.stderr.strip()}")
 
-            submit = subprocess.run(
-                ["/usr/bin/xcrun", "notarytool", "submit", str(submit_target), *auth_args, "--wait"],
-                stdout=subprocess.PIPE,
-                stderr=subprocess.PIPE,
-                text=True,
-            )
-            if submit.returncode != 0 or "status: Accepted" not in submit.stdout:
+            for attempt in range(1, self._SUBMIT_MAX_ATTEMPTS + 1):
+                submit = subprocess.run(
+                    ["/usr/bin/xcrun", "notarytool", "submit", str(submit_target), *auth_args, "--wait"],
+                    stdout=subprocess.PIPE,
+                    stderr=subprocess.PIPE,
+                    text=True,
+                )
+                if submit.returncode == 0 and "status: Accepted" in submit.stdout:
+                    break
+
                 submission_id = self._extract_submission_id(submit.stdout)
                 detail = submit.stderr.strip() or submit.stdout.strip()
+                if attempt < self._SUBMIT_MAX_ATTEMPTS and self._is_transient_submit_error(submission_id, detail):
+                    delay = self._SUBMIT_BACKOFF_SECONDS * attempt
+                    print(
+                        f"Transient notarization upload error for {self._path.name} "
+                        f"(attempt {attempt}/{self._SUBMIT_MAX_ATTEMPTS}); retrying in {delay}s..."
+                    )
+                    time.sleep(delay)
+                    continue
+
                 if submission_id:
                     log_res = subprocess.run(
                         ["/usr/bin/xcrun", "notarytool", "log", submission_id, *auth_args],
