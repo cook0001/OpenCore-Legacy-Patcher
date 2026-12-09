@@ -311,6 +311,78 @@ class Phase5PackagingAndCITests(unittest.TestCase):
                     installer_partition_size="19G",
                 )
 
+                # Verify single-partition mode overrides OCPBP, targets disk4s3 for script/assets/validation
+                panel.build_ocpbp_usb = True
+                panel.ocpbp_requested = True
+                panel.ocpbp_checkbox = None
+                part_target = {
+                    "identifier": "/dev/disk4s3",
+                    "partition": "disk4s3",
+                    "name": "SequoiaPart",
+                    "size": 25_000_000_000,
+                    "fs": "hfs",
+                }
+                with mock.patch("opencore_legacy_patcher.wx_gui.gui_macos_installer_flash.wx.MessageBox", return_value=wx_stub.NO) as part_msgbox:
+                    panel.on_select_disk(disk, installer, target_partition=part_target)
+                self.assertFalse(panel.build_ocpbp_usb)
+                self.assertEqual(panel.selected_target_partition, "/dev/disk4s3")
+                part_msgbox.assert_called_once()
+                self.assertIn("disk4s3", part_msgbox.call_args.args[0])
+                self.assertIn("remain untouched", part_msgbox.call_args.args[0])
+
+                with (
+                    mock.patch("opencore_legacy_patcher.wx_gui.gui_macos_installer_flash.gui_support.wait_for_thread", side_effect=lambda t: t.join()),
+                    mock.patch("opencore_legacy_patcher.wx_gui.gui_macos_installer_flash.macos_installer_handler.InstallerCreation.generate_installer_creation_script", return_value=True) as gen_part_script,
+                ):
+                    ok_part = panel._prepare_resources(
+                        "/Applications/Install macOS Sequoia.app",
+                        "/dev/disk4",
+                        target_partition="/dev/disk4s3",
+                    )
+                self.assertTrue(ok_part)
+                gen_part_script.assert_called_once_with(
+                    gconst.payload_path,
+                    "/Applications/Install macOS Sequoia.app",
+                    "/dev/disk4",
+                    target_partition="/dev/disk4s3",
+                )
+
+                part_mount = Path(tmp) / "Part_s3"
+                (part_mount / "System/Library/CoreServices").mkdir(parents=True)
+                with (part_mount / "System/Library/CoreServices/SystemVersion.plist").open("wb") as handle:
+                    plistlib.dump({"ProductVersion": "15.2", "ProductBuildVersion": "24C101"}, handle)
+
+                autopkg_part_mock = mock.Mock()
+                metallib_part_mock = mock.Mock()
+                kdk_part_mock = mock.Mock()
+                panel._auto_package_handler = autopkg_part_mock
+                panel._chainload_metallib = metallib_part_mock
+                panel._kdk_chainload = kdk_part_mock
+                asset_state_part = {
+                    "stage": "",
+                    "detail": "",
+                    "download": None,
+                    "copy_label": None,
+                    "copy_base_mb": 0.0,
+                    "failed": [],
+                }
+                with mock.patch(
+                    "opencore_legacy_patcher.wx_gui.gui_macos_installer_flash.utilities.grab_mount_point_from_disk",
+                    side_effect=lambda dev: str(part_mount) if dev == "/dev/disk4s3" else "",
+                ):
+                    panel._install_installer_pkg("/dev/disk4", "disk4", asset_state_part, installer_partition="/dev/disk4s3")
+                self.assertEqual(autopkg_part_mock.call_args.args[0], part_mount / "Library/Packages")
+                self.assertEqual(metallib_part_mock.call_args.args[2], part_mount / "Library/Packages")
+                self.assertEqual(kdk_part_mock.call_args.args[2], part_mount / "Library/Packages")
+
+                # Verify _validate_installer_pkg reports clean error when mount point cannot be resolved
+                with (
+                    mock.patch("opencore_legacy_patcher.wx_gui.gui_macos_installer_flash.gui_support.wait_for_thread", side_effect=lambda t: t.join()),
+                    mock.patch("opencore_legacy_patcher.wx_gui.gui_macos_installer_flash.utilities.grab_mount_point_from_disk", return_value=""),
+                ):
+                    err = panel._validate_installer_pkg("/dev/disk4", installer_partition="/dev/disk4s3")
+                self.assertIn("/dev/disk4s3", err)
+
     def test_gui_build_panel_enforces_usb_efi_flags_without_mutating_session_constants(self):
         wx_stub = _AutoWxModule("wx")
         wx_adv = _AutoWxModule("wx.adv")
@@ -465,6 +537,7 @@ class Phase5PackagingAndCITests(unittest.TestCase):
             self.assertIn('"status": "Invalid"', str(ctx.exception))
             self.assertEqual(run_mock.call_count, 2)
             self.assertEqual(sleep_mock.call_count, 0)
+
 
 
 if __name__ == "__main__":

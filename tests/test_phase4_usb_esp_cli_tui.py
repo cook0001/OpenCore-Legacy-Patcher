@@ -492,6 +492,7 @@ class Phase4USBLayoutTests(unittest.TestCase):
                 return types.SimpleNamespace(returncode=0, stdout=b"")
 
             creator = macos_installer_handler.InstallerCreation()
+            real_run = subprocess.run
             with (
                 mock.patch.object(macos_installer_handler, "tmp_dir", types.SimpleNamespace(name=str(work_tmp))),
                 mock.patch("opencore_legacy_patcher.support.macos_installer_handler.can_copy_on_write", return_value=True),
@@ -519,6 +520,169 @@ class Phase4USBLayoutTests(unittest.TestCase):
                 self.assertTrue(ok_legacy)
                 legacy_script = (script_out / "Installer.sh").read_text()
                 self.assertIn("diskutil eraseDisk HFS+ OCLP-Installer /dev/disk4", legacy_script)
+
+                ok_part = creator.generate_installer_creation_script(
+                    str(script_out),
+                    str(ia_src),
+                    "/dev/disk4",
+                    target_partition="/dev/disk4s3",
+                )
+                self.assertTrue(ok_part)
+                part_script = (script_out / "Installer.sh").read_text()
+                self.assertIn("/usr/sbin/diskutil eraseVolume JHFS+ OCLP-Installer /dev/disk4s3", part_script)
+                self.assertNotIn("eraseDisk", part_script)
+                self.assertNotIn("partitionDisk", part_script)
+                self.assertIn('/usr/sbin/diskutil info -plist /dev/disk4s3 > "$info_plist"', part_script)
+                self.assertIn('--volume "$target_mount" --nointeraction', part_script)
+                self.assertNotIn("--applicationpath", part_script)
+                if os.path.exists("/bin/sh"):
+                    syntax = real_run(["/bin/sh", "-n", str(script_out / "Installer.sh")], capture_output=True)
+                    self.assertEqual(syntax.returncode, 0, syntax.stderr.decode(errors="ignore"))
+
+                # Reject combining OCPBP 3-partition mode with single-partition mode
+                self.assertFalse(
+                    creator.generate_installer_creation_script(
+                        str(script_out),
+                        str(ia_src),
+                        "/dev/disk4",
+                        ocpbp_enabled=True,
+                        target_partition="/dev/disk4s3",
+                    )
+                )
+                # Reject whole disk or wrong parent disk as target_partition
+                self.assertFalse(
+                    creator.generate_installer_creation_script(
+                        str(script_out),
+                        str(ia_src),
+                        "/dev/disk4",
+                        target_partition="/dev/disk4",
+                    )
+                )
+                self.assertFalse(
+                    creator.generate_installer_creation_script(
+                        str(script_out),
+                        str(ia_src),
+                        "/dev/disk4",
+                        target_partition="/dev/disk5s3",
+                    )
+                )
+
+                # Verify DTPlatformVersion < 10.13 passes --applicationpath cleanly
+                with (ia_src / "Contents/Info.plist").open("wb") as handle:
+                    plistlib.dump({"DTPlatformVersion": "10.12.6"}, handle)
+                ok_sierra = creator.generate_installer_creation_script(
+                    str(script_out),
+                    str(ia_src),
+                    "/dev/disk4",
+                    target_partition="disk4s3",
+                )
+                self.assertTrue(ok_sierra)
+                sierra_script = (script_out / "Installer.sh").read_text()
+                self.assertIn("--applicationpath", sierra_script)
+
+                # Verify non-numeric DTPlatformVersion (e.g. "GM") does not raise
+                with (ia_src / "Contents/Info.plist").open("wb") as handle:
+                    plistlib.dump({"DTPlatformVersion": "GM"}, handle)
+                self.assertTrue(
+                    creator.generate_installer_creation_script(
+                        str(script_out),
+                        str(ia_src),
+                        "/dev/disk4",
+                        target_partition="disk4s3",
+                    )
+                )
+
+    def test_normalize_partition_identifier_and_min_partition_bytes(self):
+        self.assertEqual(
+            macos_installer_handler.normalize_partition_identifier("disk4s3", "/dev/disk4"),
+            "/dev/disk4s3",
+        )
+        self.assertEqual(
+            macos_installer_handler.normalize_partition_identifier("/dev/disk12s4", "disk12"),
+            "/dev/disk12s4",
+        )
+        self.assertIsNone(macos_installer_handler.normalize_partition_identifier("/dev/disk4", "/dev/disk4"))
+        self.assertIsNone(macos_installer_handler.normalize_partition_identifier("disk5s2", "/dev/disk4"))
+        self.assertIsNone(macos_installer_handler.normalize_partition_identifier("disk4s2; rm -rf /", "/dev/disk4"))
+
+        with mock.patch.object(macos_installer_handler, "measure_installer_app_size", return_value=16_500_000_000):
+            self.assertEqual(
+                macos_installer_handler.compute_min_partition_bytes("/Applications/Install macOS Tahoe.app"),
+                17_000_000_000,
+            )
+        with mock.patch.object(macos_installer_handler, "measure_installer_app_size", return_value=0):
+            self.assertEqual(
+                macos_installer_handler.compute_min_partition_bytes("/nonexistent"),
+                macos_installer_handler.MIN_INSTALLER_PARTITION_BYTES,
+            )
+
+    def test_list_disk_to_format_discovers_safe_gpt_partitions_only(self):
+        diskutil_list = {
+            "AllDisksAndPartitions": [
+                {
+                    "DeviceIdentifier": "disk0",
+                    "Content": "GUID_partition_scheme",
+                    "Partitions": [
+                        {"DeviceIdentifier": "disk0s1", "Content": "EFI", "Size": 209_715_200},
+                        {"DeviceIdentifier": "disk0s2", "Content": "Apple_HFS", "Size": 500_000_000_000},
+                    ],
+                },
+                {
+                    "DeviceIdentifier": "disk4",
+                    "Content": "GUID_partition_scheme",
+                    "Partitions": [
+                        {"DeviceIdentifier": "disk4s1", "Content": "EFI", "Size": 209_715_200},
+                        {"DeviceIdentifier": "disk4s2", "Content": "Apple_HFS", "Size": 22_000_000_000, "VolumeName": "SequoiaInst"},
+                        {"DeviceIdentifier": "disk4s3", "Content": "Microsoft Basic Data", "Size": 25_000_000_000, "VolumeName": "UNMOUNTED_EXFAT"},
+                        {"DeviceIdentifier": "disk4s4", "Content": "Apple_APFS", "Size": 40_000_000_000},
+                        {"DeviceIdentifier": "disk4s5", "Content": "Apple_Boot", "Size": 650_000_000},
+                        {"DeviceIdentifier": "disk4s6", "Content": "Apple_HFS", "Size": 500_000_000, "VolumeName": "Tiny"},
+                        {"DeviceIdentifier": "disk4s7", "Content": "Apple_HFS", "Size": 20_000_000_000, "VolumeName": "ReadOnlyPart"},
+                    ],
+                },
+                {
+                    "DeviceIdentifier": "disk5",
+                    "Content": "FDisk_partition_scheme",
+                    "Partitions": [
+                        {"DeviceIdentifier": "disk5s1", "Content": "Microsoft Basic Data", "Size": 32_000_000_000},
+                    ],
+                },
+            ]
+        }
+        info_map = {
+            "disk0": {"DeviceNode": "/dev/disk0", "MediaName": "APPLE SSD", "TotalSize": 512_000_000_000, "Internal": True, "Content": "GUID_partition_scheme"},
+            "disk4": {"DeviceNode": "/dev/disk4", "MediaName": "SanDisk Extreme", "TotalSize": 128_000_000_000, "Internal": False, "Content": "GUID_partition_scheme"},
+            "disk4s2": {"DeviceNode": "/dev/disk4s2", "VolumeName": "SequoiaInst", "TotalSize": 22_000_000_000, "FilesystemType": "hfs", "Content": "Apple_HFS", "Internal": False, "WritableMedia": True, "Writable": True, "WritableVolume": True, "MountPoint": "/Volumes/SequoiaInst"},
+            "disk4s3": {"DeviceNode": "/dev/disk4s3", "VolumeName": "UNMOUNTED_EXFAT", "TotalSize": 25_000_000_000, "FilesystemType": "exfat", "Content": "Microsoft Basic Data", "Internal": False, "WritableMedia": True, "Writable": True, "WritableVolume": False, "MountPoint": ""},
+            "disk4s6": {"DeviceNode": "/dev/disk4s6", "VolumeName": "Tiny", "TotalSize": 500_000_000, "FilesystemType": "hfs", "Content": "Apple_HFS", "Internal": False, "WritableMedia": True, "Writable": True, "MountPoint": ""},
+            "disk4s7": {"DeviceNode": "/dev/disk4s7", "VolumeName": "ReadOnlyPart", "TotalSize": 20_000_000_000, "FilesystemType": "hfs", "Content": "Apple_HFS", "Internal": False, "WritableMedia": False, "Writable": False, "MountPoint": ""},
+            "disk5": {"DeviceNode": "/dev/disk5", "MediaName": "MBR Flash", "TotalSize": 32_000_000_000, "Internal": False, "Content": "FDisk_partition_scheme"},
+        }
+
+        def _fake_diskutil(cmd, **kw):
+            if cmd[1] == "list":
+                return types.SimpleNamespace(returncode=0, stdout=plistlib.dumps(diskutil_list))
+            if cmd[1] == "info":
+                dev = cmd[-1]
+                return types.SimpleNamespace(returncode=0, stdout=plistlib.dumps(info_map[dev]))
+            raise AssertionError(f"Unexpected command: {cmd}")
+
+        with mock.patch("opencore_legacy_patcher.support.macos_installer_handler.subprocess.run", side_effect=_fake_diskutil):
+            found = macos_installer_handler.InstallerCreation().list_disk_to_format()
+
+        self.assertNotIn("disk0", found)
+        self.assertIn("disk4", found)
+        self.assertIn("disk5", found)
+
+        self.assertTrue(found["disk4"]["has_efi"])
+        self.assertEqual(found["disk4"]["scheme"], "GUID_partition_scheme")
+        self.assertEqual(set(found["disk4"]["partitions"].keys()), {"disk4s2", "disk4s3"})
+        self.assertEqual(found["disk4"]["partitions"]["disk4s3"]["identifier"], "/dev/disk4s3")
+        self.assertEqual(found["disk4"]["partitions"]["disk4s3"]["fs"], "exfat")
+
+        # MBR disk is still offered for whole-disk erase, but exposes no single-partition targets
+        self.assertFalse(found["disk5"]["has_efi"])
+        self.assertEqual(found["disk5"]["partitions"], {})
 
     def test_populate_ocpbp_volume_stages_assets_and_manifest(self):
         with tempfile.TemporaryDirectory() as tmp:
@@ -577,6 +741,7 @@ class Phase4USBLayoutTests(unittest.TestCase):
                 manifest = plistlib.load(handle)
             self.assertEqual(manifest["InstallerOSVersion"], "26.0")
             self.assertEqual(manifest["TargetModel"], "MacPro6,1")
+
 
 
 if __name__ == "__main__":
