@@ -158,12 +158,14 @@ class EfiBuilderRegressionTests(unittest.TestCase):
             self.assertFalse(check(allowed), f"Expected {allowed} not to be blacklisted by ANGLE")
 
     def _run_misc_revpatch(self, model: str, *, serial_settings: str = "Minimal", override_smbios: str = "Default",
-                           custom_model: bool = False, gpus=None, imac_vendor: str = "None") -> tuple[list[str], dict]:
+                           custom_model: bool = False, gpus=None, metal_build: bool = False,
+                           imac_vendor: str = "None") -> tuple[list[str], dict]:
         with tempfile.TemporaryDirectory() as tmp:
             c, config = _setup_temp_build_tree(tmp)
             c.serial_settings = serial_settings
             c.override_smbios = override_smbios
             c.custom_model = custom_model
+            c.metal_build = metal_build
             c.imac_vendor = imac_vendor
             c.computer = types.SimpleNamespace(
                 gpus=gpus or [],
@@ -179,6 +181,8 @@ class EfiBuilderRegressionTests(unittest.TestCase):
             return tokens, config
 
     def test_misc_revpatch_angle_and_mtl2_matrix(self):
+        sandy_bridge = device_probe.Intel(0x8086, 0x0102, class_code=0x030000)
+        terascale2 = device_probe.AMD(0x1002, 0x6741, class_code=0x030000)
         haswell = device_probe.Intel(0x8086, 0x0D26, class_code=0x030000)
         kepler = device_probe.NVIDIA(0x10DE, 0x0FE9, class_code=0x030000)
         amd_gcn = device_probe.AMD(0x1002, 0x6810, class_code=0x030000)
@@ -229,10 +233,45 @@ class EfiBuilderRegressionTests(unittest.TestCase):
         self.assertNotIn("angle", tokens)
         self.assertIn("mtl2", tokens)
 
-        # iMac12,2 external build with MXM Nvidia Kepler -> both angle and mtl2
-        tokens, _ = self._run_misc_revpatch("iMac12,2", serial_settings="Minimal", custom_model=True, imac_vendor="Nvidia")
+        # Stock non-Metal Macs -> neither angle nor mtl2
+        tokens, _ = self._run_misc_revpatch("iMac12,1", serial_settings="Minimal", gpus=[sandy_bridge, terascale2])
+        self.assertNotIn("angle", tokens)
+        self.assertNotIn("mtl2", tokens)
+
+        tokens, _ = self._run_misc_revpatch("iMac12,1", serial_settings="Minimal", custom_model=True)
+        self.assertNotIn("angle", tokens)
+        self.assertNotIn("mtl2", tokens)
+
+        tokens, _ = self._run_misc_revpatch("MacBookPro8,1", serial_settings="Minimal", custom_model=True)
+        self.assertNotIn("angle", tokens)
+        self.assertNotIn("mtl2", tokens)
+
+        # Stale imac_vendor without metal_build enabled must not emit angle or mtl2
+        tokens, _ = self._run_misc_revpatch(
+            "iMac12,2", serial_settings="Minimal", custom_model=True, metal_build=False, imac_vendor="Nvidia"
+        )
+        self.assertNotIn("angle", tokens)
+        self.assertNotIn("mtl2", tokens)
+
+        # iMac12,2 with MXM Nvidia Kepler (external or pre-swap host build) -> both angle and mtl2
+        tokens, _ = self._run_misc_revpatch(
+            "iMac12,2", serial_settings="Minimal", custom_model=True, metal_build=True, imac_vendor="Nvidia"
+        )
         self.assertIn("angle", tokens)
         self.assertIn("mtl2", tokens)
+
+        tokens, _ = self._run_misc_revpatch(
+            "iMac12,2", serial_settings="Minimal", gpus=[sandy_bridge, terascale2], metal_build=True, imac_vendor="Nvidia"
+        )
+        self.assertIn("angle", tokens)
+        self.assertIn("mtl2", tokens)
+
+        # iMac12,2 external build with MXM AMD Metal GPU -> angle only, no mtl2
+        tokens, _ = self._run_misc_revpatch(
+            "iMac12,2", serial_settings="Minimal", custom_model=True, metal_build=True, imac_vendor="AMD"
+        )
+        self.assertIn("angle", tokens)
+        self.assertNotIn("mtl2", tokens)
 
         # Skylake MacBookPro13,1 (2016+, Mac2) -> neither angle nor mtl2
         tokens, _ = self._run_misc_revpatch("MacBookPro13,1", serial_settings="Minimal", gpus=[skylake])
