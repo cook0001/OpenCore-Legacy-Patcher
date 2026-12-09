@@ -926,6 +926,63 @@ class TestWindowsESPInstallSafeguards(unittest.TestCase):
             self.assertTrue(cfg["Misc"]["Boot"]["PickerAttributes"] & 0x80)
 
 
+class TestFusionDriveDetection(unittest.TestCase):
+    def test_detect_fusion_drive_variants(self):
+        from opencore_legacy_patcher.support import utilities
+
+        def _run_with(root_plist, apfs_plist):
+            def _fake_run(cmd, **kw):
+                if cmd == ["/usr/sbin/diskutil", "info", "-plist", "/"]:
+                    if root_plist is None:
+                        return types.SimpleNamespace(returncode=1, stdout=b"", stderr=b"err")
+                    return types.SimpleNamespace(returncode=0, stdout=plistlib.dumps(root_plist), stderr=b"")
+                if cmd == ["/usr/sbin/diskutil", "apfs", "list", "-plist"]:
+                    if apfs_plist is None:
+                        return types.SimpleNamespace(returncode=1, stdout=b"", stderr=b"err")
+                    return types.SimpleNamespace(returncode=0, stdout=plistlib.dumps(apfs_plist), stderr=b"")
+                raise AssertionError(f"Unexpected cmd: {cmd}")
+
+            with mock.patch("opencore_legacy_patcher.support.utilities.subprocess.run", side_effect=_fake_run):
+                return utilities.detect_fusion_drive()
+
+        # Standard single-store APFS
+        self.assertFalse(
+            _run_with(
+                {"APFSPhysicalStores": [{"APFSPhysicalStore": "disk0s2"}]},
+                {"Containers": [{"ContainerReference": "disk1", "Fusion": False, "PhysicalStores": [{"DeviceIdentifier": "disk0s2"}]}]},
+            )
+        )
+        # APFS Fusion root (2 physical stores)
+        self.assertTrue(
+            _run_with(
+                {"APFSPhysicalStores": [{"APFSPhysicalStore": "disk0s2"}, {"APFSPhysicalStore": "disk1s2"}]},
+                {"Containers": []},
+            )
+        )
+        # CoreStorage Fusion root
+        self.assertTrue(
+            _run_with(
+                {"CoreStorageLogicalVolumeGroupFusionDrive": True},
+                {"Containers": []},
+            )
+        )
+        # Secondary APFS Fusion container flagged via Fusion=True
+        self.assertTrue(
+            _run_with(
+                {"APFSPhysicalStores": [{"APFSPhysicalStore": "disk0s2"}]},
+                {"Containers": [{"ContainerReference": "disk3", "Fusion": True, "PhysicalStores": [{"DeviceIdentifier": "disk2s2"}]}]},
+            )
+        )
+        # Secondary APFS Fusion container flagged via 2 PhysicalStores
+        self.assertTrue(
+            _run_with(
+                {"APFSPhysicalStores": [{"APFSPhysicalStore": "disk0s2"}]},
+                {"Containers": [{"ContainerReference": "disk3", "PhysicalStores": [{"DeviceIdentifier": "disk1s2"}, {"DeviceIdentifier": "disk2s2"}]}]},
+            )
+        )
+        # Missing/failing diskutil returns False safely
+        self.assertFalse(_run_with(None, None))
+
 
 if __name__ == "__main__":
     unittest.main()

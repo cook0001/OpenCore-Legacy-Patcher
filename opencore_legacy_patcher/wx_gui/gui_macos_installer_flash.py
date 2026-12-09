@@ -8,6 +8,7 @@ import plistlib
 import tempfile
 import threading
 import subprocess
+import webbrowser
 
 from pathlib import Path
 
@@ -140,8 +141,42 @@ class macOSInstallerFlashPanel(wx.Panel):
         step.SetSizer(outer)
         self._set_step(step)
 
-    def on_select(self, installer: dict) -> None:
+    @staticmethod
+    def _installer_xnu_major(installer: dict) -> int:
+        os_major = installer.get("OS")
+        if isinstance(os_major, int) and os_major > 0:
+            return os_major
+        build = str(installer.get("Build", ""))
+        if len(build) >= 2 and build[:2].isdigit():
+            return int(build[:2])
+        return 0
+
+    def on_select(self, installer: dict, skip_fusion_warning: bool = False) -> None:
         logging.info(f"Selected installer: {installer['Short Name']} ({installer['Version']} ({installer['Build']}))")
+        if (
+            not skip_fusion_warning
+            and not self.constants.custom_model
+            and self._installer_xnu_major(installer) >= os_data.os_data.tahoe
+            and utilities.detect_fusion_drive()
+        ):
+            logging.warning(f"Fusion Drive detected on host while selecting local installer {installer['Version']} ({installer['Build']})")
+            dlg = wx.MessageDialog(
+                self.app,
+                gui_strings.INSTALLER["tahoe_fusion_msg"],
+                gui_strings.INSTALLER["tahoe_fusion_title"],
+                wx.YES_NO | wx.CANCEL | wx.ICON_WARNING,
+            )
+            dlg.SetYesNoCancelLabels("View GitHub Issue", "Continue", "Cancel")
+            try:
+                res = dlg.ShowModal()
+            finally:
+                dlg.Destroy()
+            if res == wx.ID_CANCEL:
+                return
+            if res == wx.ID_YES:
+                webbrowser.open("https://github.com/dortania/OpenCore-Legacy-Patcher/issues/1167")
+                return
+
         self._set_step(
             gui_support.IndeterminateProgressPanel(
                 self,
@@ -243,7 +278,7 @@ class macOSInstallerFlashPanel(wx.Panel):
         btn_row = wx.BoxSizer(wx.HORIZONTAL)
         rescan_btn = wx.Button(step, label=gui_strings.INSTALLER["rescan_usb"], size=(150, 30))
         rescan_btn.SetFont(gui_support.font_factory(13, wx.FONTWEIGHT_NORMAL))
-        rescan_btn.Bind(wx.EVT_BUTTON, lambda event: self.on_select(installer))
+        rescan_btn.Bind(wx.EVT_BUTTON, lambda event: self.on_select(installer, skip_fusion_warning=True))
         btn_row.Add(rescan_btn, 0, wx.RIGHT, 10)
 
         ret_btn = wx.Button(step, label=gui_strings.NAV["return_main"], size=(170, 30))

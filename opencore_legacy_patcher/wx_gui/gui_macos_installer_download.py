@@ -241,6 +241,29 @@ class macOSInstallerCatalogPanel(wx.Panel):
                 webbrowser.open("https://github.com/dortania/OpenCore-Legacy-Patcher/issues/1021")
                 return
 
+        if (
+            not self.constants.custom_model
+            and selected["InstallAssistant"]["XNUMajor"] >= os_data.os_data.tahoe
+            and utilities.detect_fusion_drive()
+        ):
+            logging.warning(f"Fusion Drive detected on host while selecting macOS {selected['Version']} ({selected['Build']})")
+            dlg = wx.MessageDialog(
+                self.app,
+                gui_strings.INSTALLER["tahoe_fusion_msg"],
+                gui_strings.INSTALLER["tahoe_fusion_title"],
+                wx.YES_NO | wx.CANCEL | wx.ICON_WARNING,
+            )
+            dlg.SetYesNoCancelLabels("View GitHub Issue", "Download Anyways", "Cancel")
+            try:
+                res = dlg.ShowModal()
+            finally:
+                dlg.Destroy()
+            if res == wx.ID_CANCEL:
+                return
+            if res == wx.ID_YES:
+                webbrowser.open("https://github.com/dortania/OpenCore-Legacy-Patcher/issues/1167")
+                return
+
         host_space = utilities.get_free_space()
         needed_space = selected["InstallAssistant"]["Size"] * 2
         if host_space < needed_space:

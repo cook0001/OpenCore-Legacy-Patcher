@@ -673,6 +673,174 @@ class Phase5PackagingAndCITests(unittest.TestCase):
                 installer_ok.unmount_efi.assert_not_called()
                 restart_mock.assert_called_once()
 
+    def test_gui_tahoe_fusion_drive_warnings_in_download_and_flash(self):
+        wx_stub = _AutoWxModule("wx")
+        wx_adv = _AutoWxModule("wx.adv")
+        wx_html2 = _AutoWxModule("wx.html2")
+        wx_stub.adv = wx_adv
+        wx_stub.html2 = wx_html2
+        wx_stub.YES_NO = 0x10
+        wx_stub.CANCEL = 0x20
+        wx_stub.ICON_WARNING = 0x40
+        wx_stub.ID_YES = 5103
+        wx_stub.ID_NO = 5104
+        wx_stub.ID_CANCEL = 5101
+        wx_stub.OK = 0x04
+
+        dialogs = []
+
+        class _FakeMessageDialog:
+            next_result = wx_stub.ID_CANCEL
+
+            def __init__(self, parent, message, caption, style):
+                self.message = message
+                self.caption = caption
+                self.style = style
+                self.labels = None
+                self.destroyed = False
+                dialogs.append(self)
+
+            def SetYesNoCancelLabels(self, yes_label, no_label, cancel_label):
+                self.labels = (yes_label, no_label, cancel_label)
+
+            def ShowModal(self):
+                return self.next_result
+
+            def Destroy(self):
+                self.destroyed = True
+
+        wx_stub.MessageDialog = _FakeMessageDialog
+
+        fake_modules = {
+            "wx": wx_stub,
+            "wx.adv": wx_adv,
+            "wx.html2": wx_html2,
+            "applescript": types.ModuleType("applescript"),
+            "markdown2": types.ModuleType("markdown2"),
+        }
+
+        with mock.patch.dict(sys.modules, fake_modules):
+            for mod_name in (
+                "opencore_legacy_patcher.wx_gui",
+                "opencore_legacy_patcher.wx_gui.gui_macos_installer_download",
+                "opencore_legacy_patcher.wx_gui.gui_macos_installer_flash",
+                "opencore_legacy_patcher.wx_gui.gui_support",
+            ):
+                sys.modules.pop(mod_name, None)
+
+            from opencore_legacy_patcher import constants
+            from opencore_legacy_patcher.wx_gui import gui_macos_installer_download, gui_macos_installer_flash
+
+            gconst = constants.Constants()
+            gconst.computer = types.SimpleNamespace(real_model="iMac19,1")
+            gconst.custom_model = None
+
+            # 1) Catalog download panel: Tahoe + Fusion -> warns, Cancel aborts, View Issue opens #1167
+            dl_panel = gui_macos_installer_download.macOSInstallerCatalogPanel.__new__(
+                gui_macos_installer_download.macOSInstallerCatalogPanel
+            )
+            dl_panel.constants = gconst
+            dl_panel.app = mock.Mock()
+            dl_panel.list = mock.Mock()
+            dl_panel.list.GetFirstSelected.return_value = 0
+
+            tahoe_entry = {
+                "Version": "26.7.3",
+                "Build": "25G342",
+                "InstallAssistant": {"XNUMajor": 25, "Size": 16_000_000_000, "URL": "https://example.invalid/InstallAssistant.pkg"},
+            }
+            sequoia_entry = {
+                "Version": "15.5",
+                "Build": "24F74",
+                "InstallAssistant": {"XNUMajor": 24, "Size": 15_000_000_000, "URL": "https://example.invalid/InstallAssistant.pkg"},
+            }
+
+            _FakeMessageDialog.next_result = wx_stub.ID_CANCEL
+            dialogs.clear()
+            with (
+                mock.patch("opencore_legacy_patcher.wx_gui.gui_macos_installer_download.utilities.detect_fusion_drive", return_value=True),
+                mock.patch("opencore_legacy_patcher.wx_gui.gui_macos_installer_download.utilities.get_free_space") as space_mock,
+            ):
+                dl_panel._on_download_installer([tahoe_entry])
+            self.assertEqual(len(dialogs), 1)
+            self.assertIn("Fusion Drive", dialogs[0].message)
+            self.assertTrue(dialogs[0].destroyed)
+            space_mock.assert_not_called()
+
+            # View GitHub Issue opens #1167 and aborts download
+            _FakeMessageDialog.next_result = wx_stub.ID_YES
+            dialogs.clear()
+            with (
+                mock.patch("opencore_legacy_patcher.wx_gui.gui_macos_installer_download.utilities.detect_fusion_drive", return_value=True),
+                mock.patch("opencore_legacy_patcher.wx_gui.gui_macos_installer_download.webbrowser.open") as web_mock,
+                mock.patch("opencore_legacy_patcher.wx_gui.gui_macos_installer_download.utilities.get_free_space") as space_mock,
+            ):
+                dl_panel._on_download_installer([tahoe_entry])
+            web_mock.assert_called_once_with("https://github.com/dortania/OpenCore-Legacy-Patcher/issues/1167")
+            space_mock.assert_not_called()
+
+            # Sequoia on Fusion Drive does NOT trigger Tahoe Fusion warning
+            dialogs.clear()
+            with (
+                mock.patch("opencore_legacy_patcher.wx_gui.gui_macos_installer_download.utilities.detect_fusion_drive", return_value=True),
+                mock.patch("opencore_legacy_patcher.wx_gui.gui_macos_installer_download.utilities.get_free_space", return_value=0),
+            ):
+                dl_panel._on_download_installer([sequoia_entry])
+            # Only the Insufficient Space dialog is shown, not the Fusion warning
+            self.assertEqual(len(dialogs), 1)
+            self.assertEqual(dialogs[0].caption, "Insufficient Space")
+
+            # Custom model (external target) skips host Fusion warning
+            gconst.custom_model = "MacPro6,1"
+            dialogs.clear()
+            with (
+                mock.patch("opencore_legacy_patcher.wx_gui.gui_macos_installer_download.utilities.detect_fusion_drive", return_value=True),
+                mock.patch("opencore_legacy_patcher.wx_gui.gui_macos_installer_download.utilities.get_free_space", return_value=0),
+            ):
+                dl_panel._on_download_installer([tahoe_entry])
+            self.assertEqual(len(dialogs), 1)
+            self.assertEqual(dialogs[0].caption, "Insufficient Space")
+
+            # 2) Flash panel: local Tahoe installer + Fusion -> warns, Cancel aborts, Continue proceeds, rescan skips warning
+            gconst.custom_model = None
+            flash_panel = gui_macos_installer_flash.macOSInstallerFlashPanel.__new__(
+                gui_macos_installer_flash.macOSInstallerFlashPanel
+            )
+            flash_panel.constants = gconst
+            flash_panel.app = mock.Mock()
+            flash_panel._set_step = mock.Mock()
+            flash_panel._show_disk_list = mock.Mock()
+            flash_panel._show_installer_list = mock.Mock()
+
+            local_tahoe = {
+                "Short Name": "Tahoe",
+                "Version": "26.7.3",
+                "Build": "25G342",
+                "Path": "/Applications/Install macOS Tahoe.app",
+                "OS": 25,
+            }
+
+            _FakeMessageDialog.next_result = wx_stub.ID_CANCEL
+            dialogs.clear()
+            with mock.patch("opencore_legacy_patcher.wx_gui.gui_macos_installer_flash.utilities.detect_fusion_drive", return_value=True):
+                flash_panel.on_select(local_tahoe)
+            self.assertEqual(len(dialogs), 1)
+            self.assertIn("Fusion Drive", dialogs[0].message)
+            flash_panel._set_step.assert_not_called()
+
+            _FakeMessageDialog.next_result = wx_stub.ID_NO
+            dialogs.clear()
+            with (
+                mock.patch("opencore_legacy_patcher.wx_gui.gui_macos_installer_flash.utilities.detect_fusion_drive", return_value=True),
+                mock.patch("opencore_legacy_patcher.wx_gui.gui_macos_installer_flash.gui_support.IndeterminateProgressPanel", return_value=mock.Mock()),
+                mock.patch("opencore_legacy_patcher.wx_gui.gui_macos_installer_flash.gui_support.wait_for_thread", side_effect=lambda t: t.join()),
+                mock.patch("opencore_legacy_patcher.wx_gui.gui_macos_installer_flash.macos_installer_handler.InstallerCreation.list_disk_to_format", return_value={}),
+            ):
+                flash_panel.on_select(local_tahoe)
+                # Rescan skips warning
+                flash_panel.on_select(local_tahoe, skip_fusion_warning=True)
+            self.assertEqual(len(dialogs), 1)
+            self.assertEqual(flash_panel._show_disk_list.call_count, 2)
 
 
 if __name__ == "__main__":

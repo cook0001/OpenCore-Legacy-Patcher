@@ -443,6 +443,48 @@ def find_apfs_physical_volume(device):
             pass
     return physical_disks
 
+
+def detect_fusion_drive() -> bool:
+    """
+    Detect whether the host has an active APFS or CoreStorage Fusion Drive.
+    """
+    try:
+        root_res = subprocess.run(
+            ["/usr/sbin/diskutil", "info", "-plist", "/"],
+            stdout=subprocess.PIPE,
+            stderr=subprocess.PIPE,
+        )
+        if root_res.returncode == 0 and root_res.stdout.strip():
+            root_info = plistlib.loads(root_res.stdout)
+            if isinstance(root_info, dict):
+                if len(root_info.get("APFSPhysicalStores") or []) > 1:
+                    return True
+                if root_info.get("CoreStorageLogicalVolumeGroupFusionDrive") is True:
+                    return True
+    except (OSError, subprocess.SubprocessError, plistlib.InvalidFileException, TypeError, ValueError):
+        pass
+
+    try:
+        apfs_res = subprocess.run(
+            ["/usr/sbin/diskutil", "apfs", "list", "-plist"],
+            stdout=subprocess.PIPE,
+            stderr=subprocess.PIPE,
+        )
+        if apfs_res.returncode == 0 and apfs_res.stdout.strip():
+            apfs_info = plistlib.loads(apfs_res.stdout)
+            if isinstance(apfs_info, dict):
+                for container in apfs_info.get("Containers") or []:
+                    if not isinstance(container, dict):
+                        continue
+                    if container.get("Fusion") is True:
+                        return True
+                    if len(container.get("PhysicalStores") or []) > 1:
+                        return True
+    except (OSError, subprocess.SubprocessError, plistlib.InvalidFileException, TypeError, ValueError):
+        pass
+
+    return False
+
 def clean_device_path(device_path: str):
     # ex:
     #   'PciRoot(0x0)/Pci(0xA,0x0)/Sata(0x0,0x0,0x0)/HD(1,GPT,C0778F23-3765-4C8E-9BFA-D60C839E7D2D,0x28,0x64000)/EFI\OC\OpenCore.efi'

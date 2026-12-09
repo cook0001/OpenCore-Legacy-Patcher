@@ -183,6 +183,13 @@ INSTALLER = {
     "ocpbp_checkbox": "Build OCPBP USB (3-partition offline Recovery patcher)",
     "ocpbp_fit_note": "Creates EFI + OCLP-Installer ({installer_size}) + OCPBP offline payload volume.",
     "ocpbp_small_note": "Requires ~{required_size}+ USB drive for 3-partition layout (smaller drives use standard installer).",
+    "tahoe_fusion_title": "Fusion Drive Not Supported in macOS Tahoe",
+    "tahoe_fusion_msg": (
+        "A Fusion Drive was detected on this Mac. Apple removed APFS Fusion Drive support "
+        "in macOS Tahoe 26, so Fusion containers cannot be mounted and appear as split drives.\n\n"
+        "To install macOS Tahoe, back up your data, split the Fusion Drive, and install onto a "
+        "standalone SSD, or use macOS Sequoia 15 to keep your Fusion Drive intact."
+    ),
 }
 
 SETTINGS = {
