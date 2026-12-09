@@ -1,9 +1,13 @@
 import copy
 import plistlib
+import shutil
+import struct
+import subprocess
 import sys
 import tempfile
 import types
 import unittest
+from unittest import mock
 import zipfile
 from pathlib import Path
 
@@ -17,7 +21,7 @@ install_linux_stubs_if_needed()
 
 from opencore_legacy_patcher import constants  # noqa: E402
 from opencore_legacy_patcher.detections import device_probe  # noqa: E402
-from opencore_legacy_patcher.efi_builder import graphics_audio, support  # noqa: E402
+from opencore_legacy_patcher.efi_builder import acpi_builder, graphics_audio, support  # noqa: E402
 from opencore_legacy_patcher.efi_builder.networking import wireless  # noqa: E402
 
 
@@ -123,6 +127,408 @@ class EfiBuilderRegressionTests(unittest.TestCase):
 
             self.assertTrue((c.kexts_path / "RestrictEvents.kext").is_dir())
             self.assertFalse((c.kexts_path / "RestrictEvents.kext.dSYM").exists())
+
+    @staticmethod
+    def _decode_aml_pkg_length(buf: bytes, pos: int) -> tuple[int, int]:
+        lead = buf[pos]
+        follow = lead >> 6
+        if follow == 0:
+            return lead & 0x3F, pos + 1
+        assert (lead & 0x30) == 0, "Reserved bits 4-5 must be 0 for multi-byte PkgLength"
+        length = lead & 0x0F
+        shift = 4
+        for i in range(1, follow + 1):
+            length |= buf[pos + i] << shift
+            shift += 8
+        return length, pos + 1 + follow
+
+    @staticmethod
+    def _decode_aml_namestring(buf: bytes, pos: int) -> tuple[tuple[str, ...], int]:
+        assert buf[pos] == 0x5C, f"Expected RootChar '\\' at {pos:#x}"
+        pos += 1
+        prefix = buf[pos]
+        if prefix == 0x2E:
+            pos += 1
+            count = 2
+        elif prefix == 0x2F:
+            count = buf[pos + 1]
+            pos += 2
+        else:
+            count = 1
+        segs = []
+        for _ in range(count):
+            segs.append(buf[pos:pos + 4].decode("ascii"))
+            pos += 4
+        return tuple(segs), pos
+
+    @staticmethod
+    def _decode_aml_int(buf: bytes, pos: int) -> tuple[int, int]:
+        op = buf[pos]
+        if op == 0x00:
+            return 0, pos + 1
+        if op == 0x01:
+            return 1, pos + 1
+        if op == 0x0A:
+            return buf[pos + 1], pos + 2
+        if op == 0x0B:
+            return struct.unpack_from("<H", buf, pos + 1)[0], pos + 3
+        if op == 0x0C:
+            return struct.unpack_from("<I", buf, pos + 1)[0], pos + 5
+        raise AssertionError(f"Unexpected AML integer opcode {op:#x} at {pos:#x}")
+
+    def _parse_aml_devices(self, buf: bytes, start: int, end: int) -> list[dict]:
+        devices = []
+        pos = start
+        while pos < end:
+            assert buf[pos:pos + 2] == b"\x5b\x82", f"Expected DeviceOp at {pos:#x}"
+            pkg_start = pos + 2
+            pkg_len, p = self._decode_aml_pkg_length(buf, pkg_start)
+            dev_end = pkg_start + pkg_len
+            name = buf[p:p + 4].decode("ascii")
+            p += 4
+            adr = None
+            has_sta = False
+            children = []
+            while p < dev_end:
+                if buf[p] == 0x08 and buf[p + 1:p + 5] == b"_ADR":
+                    adr, p = self._decode_aml_int(buf, p + 5)
+                elif buf[p] == 0x14:
+                    m_start = p + 1
+                    m_len, mp = self._decode_aml_pkg_length(buf, m_start)
+                    assert buf[mp:mp + 5] == b"_STA\x00"
+                    has_sta = True
+                    p = m_start + m_len
+                elif buf[p:p + 2] == b"\x5b\x82":
+                    children = self._parse_aml_devices(buf, p, dev_end)
+                    p = dev_end
+                else:
+                    raise AssertionError(f"Unexpected opcode {buf[p]:#x} inside device {name}")
+            devices.append({"name": name, "adr": adr, "has_sta": has_sta, "children": children})
+            pos = dev_end
+        return devices
+
+    def test_acpi_builder_generates_spec_valid_aml_and_merges_shared_bridges(self):
+        aml = acpi_builder.build_gpu_bridge_ssdt([
+            (("_SB", "PCI0", "IOU0", "PXS1"), [(0, 0), (1, 0), (0, 0)]),
+            (("_SB", "PCI0", "IOU0", "PXS1"), [(0, 0), (2, 0), (0, 0)]),
+            (("_SB", "PCI0", "IOU1", "PXS2"), [(0, 0), (0, 0)]),
+        ])
+        sig, length, rev, _cksum, oem_id, table_id, oem_rev, creator_id, _crev = struct.unpack_from("<4sIBB6s8sI4sI", aml, 0)
+        self.assertEqual(sig, b"SSDT")
+        self.assertEqual(length, len(aml))
+        self.assertEqual(rev, 2)
+        self.assertEqual(sum(aml) & 0xFF, 0)
+        self.assertEqual(oem_id, b"DRTNIA")
+        self.assertEqual(table_id, b"GPUBRG\x00\x00")
+        self.assertEqual(oem_rev, 0x00001000)
+        self.assertEqual(creator_id, b"OCLP")
+
+        # Parse every Scope and nested Device back out of AML bytecode
+        scopes = {}
+        pos = 36
+        while pos < len(aml):
+            self.assertEqual(aml[pos], 0x10)
+            pkg_start = pos + 1
+            pkg_len, p = self._decode_aml_pkg_length(aml, pkg_start)
+            scope_end = pkg_start + pkg_len
+            scope_name, p = self._decode_aml_namestring(aml, p)
+            scopes[scope_name] = self._parse_aml_devices(aml, p, scope_end)
+            pos = scope_end
+        self.assertEqual(pos, len(aml))
+
+        self.assertIn(("_SB_", "PCI0", "IOU0", "PXS1"), scopes)
+        self.assertIn(("_SB_", "PCI0", "IOU1", "PXS2"), scopes)
+
+        # Shared upstream (0,0) under PXS1 merges into one OBR0 with two distinct child bridges
+        pxs1_devs = scopes[("_SB_", "PCI0", "IOU0", "PXS1")]
+        self.assertEqual(len(pxs1_devs), 1)
+        self.assertEqual(pxs1_devs[0]["name"], "OBR0")
+        self.assertEqual(pxs1_devs[0]["adr"], 0x00000000)
+        self.assertTrue(pxs1_devs[0]["has_sta"])
+        self.assertEqual(
+            [(c["name"], c["adr"], c["children"][0]["name"], c["children"][0]["adr"]) for c in pxs1_devs[0]["children"]],
+            [
+                ("OBR0", 0x00010000, "GFX0", 0x00000000),
+                ("OBR1", 0x00020000, "GFX0", 0x00000000),
+            ],
+        )
+
+        # Verify _STA method bytecode matches iasl-compiled SSDT-CPBG.aml layout
+        sta_bytes = acpi_builder._encode_darwin_sta_method()
+        self.assertEqual(
+            sta_bytes,
+            bytes.fromhex("141b5f53544100a0105f4f53490d44617277696e00a40a0fa103a400"),
+        )
+
+        # When iasl is installed, verify real ACPICA disassembly and clean recompilation
+        iasl_bin = shutil.which("iasl")
+        if iasl_bin:
+            with tempfile.TemporaryDirectory() as tmp:
+                tdir = Path(tmp)
+                aml_path = tdir / "SSDT-GPU-BRIDGE.aml"
+                aml_path.write_bytes(aml)
+                dis = subprocess.run([iasl_bin, "-d", str(aml_path)], cwd=tdir, capture_output=True, text=True)
+                self.assertEqual(dis.returncode, 0, dis.stdout + dis.stderr)
+                dsl_path = tdir / "SSDT-GPU-BRIDGE.dsl"
+                self.assertTrue(dsl_path.is_file())
+                recomp = subprocess.run(
+                    [iasl_bin, "-p", str(tdir / "recompiled"), str(dsl_path)],
+                    cwd=tdir,
+                    capture_output=True,
+                    text=True,
+                )
+                self.assertEqual(recomp.returncode, 0, recomp.stdout + recomp.stderr)
+                self.assertIn("0 Errors, 0 Warnings", recomp.stdout)
+
+    def test_macpro_bridged_gpu_generates_ssdt_uses_device_properties_and_is_boot2_idempotent(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            c, config = _setup_temp_build_tree(tmp)
+            bridged_amd = device_probe.AMD(
+                vendor_id=0x1002,
+                device_id=0x731F,
+                class_code=0x030000,
+                name="GFX0",
+                model="AMD Radeon RX 5700 XT",
+                acpi_path=None,
+                pci_path="PciRoot(0x0)/Pci(0x3,0x0)/Pci(0x0,0x0)/Pci(0x0,0x0)/Pci(0x0,0x0)",
+            )
+            c.computer = types.SimpleNamespace(
+                real_model="MacPro5,1",
+                gpus=[bridged_amd],
+                dgpu=bridged_amd,
+                igpu=None,
+                storage=[],
+            )
+            c.custom_model = None
+
+            graphics_audio.BuildGraphicsAudio("MacPro5,1", c, config)
+
+            ssdt_file = c.acpi_path / acpi_builder.GPU_BRIDGE_SSDT_FILENAME
+            self.assertTrue(ssdt_file.is_file())
+            boot1_aml = ssdt_file.read_bytes()
+            self.assertEqual(sum(boot1_aml) & 0xFF, 0)
+
+            acpi_entry = support.BuildSupport("MacPro5,1", c, config).get_item_by_kv(
+                config["ACPI"]["Add"], "Path", acpi_builder.GPU_BRIDGE_SSDT_FILENAME
+            )
+            self.assertIsNotNone(acpi_entry)
+            self.assertTrue(acpi_entry["Enabled"])
+
+            dp = config["DeviceProperties"]["Add"].get(bridged_amd.pci_path)
+            self.assertIsNotNone(dp)
+            self.assertEqual(dp["agdpmod"], "pikera")
+            self.assertEqual(dp["rebuild-device-tree"], 1)
+            self.assertEqual(dp["enable-gva-support"], 1)
+            boot_args = config["NVRAM"]["Add"]["7C436110-AB2A-4BBB-A880-FE41995C9F82"]["boot-args"].split()
+            self.assertNotIn("agdpmod=pikera", boot_args)
+            self.assertNotIn("-wegtree", boot_args)
+
+            # Boot 2: after booting with SSDT-GPU-BRIDGE.aml, IOReg reports /OBR0@0/GFX0@0.
+            # Rebuilding OpenCore must still regenerate the exact same SSDT and DeviceProperties.
+            c2, config2 = _setup_temp_build_tree(tmp)
+            bridged_amd_boot2 = device_probe.AMD(
+                vendor_id=0x1002,
+                device_id=0x731F,
+                class_code=0x030000,
+                name="GFX0",
+                model="AMD Radeon RX 5700 XT",
+                acpi_path="IOACPIPlane:/_SB/PCI0@0/IOU0@30000/PXS1@ffff/OBR0@0/GFX0@0",
+                pci_path="PciRoot(0x0)/Pci(0x3,0x0)/Pci(0x0,0x0)/Pci(0x0,0x0)/Pci(0x0,0x0)",
+            )
+            c2.computer = types.SimpleNamespace(
+                real_model="MacPro5,1",
+                gpus=[bridged_amd_boot2],
+                dgpu=bridged_amd_boot2,
+                igpu=None,
+                storage=[],
+            )
+            c2.custom_model = None
+
+            graphics_audio.BuildGraphicsAudio("MacPro5,1", c2, config2)
+
+            boot2_aml = (c2.acpi_path / acpi_builder.GPU_BRIDGE_SSDT_FILENAME).read_bytes()
+            self.assertEqual(boot2_aml, boot1_aml)
+            self.assertIn(bridged_amd_boot2.pci_path, config2["DeviceProperties"]["Add"])
+
+    def test_macpro_bridged_nvidia_web_driver_and_unknown_slot_fallback(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            # Bridged NVIDIA Maxwell GPU using live ancestor acpi_parent_path on MacPro3,1
+            c, config = _setup_temp_build_tree(tmp)
+            bridged_nv = device_probe.NVIDIA(
+                vendor_id=0x10DE,
+                device_id=0x13BB,
+                class_code=0x030000,
+                name="GFX0",
+                model="NVIDIA Quadro K620",
+                acpi_path=None,
+                acpi_parent_path="IOACPIPlane:/_SB/PCI0@0/NPE3@50000/PXS1@0",
+                acpi_missing_hops=[(0, 0), (0, 0)],
+                pci_path="PciRoot(0x0)/Pci(0x5,0x0)/Pci(0x0,0x0)/Pci(0x0,0x0)/Pci(0x0,0x0)",
+            )
+            c.computer = types.SimpleNamespace(
+                real_model="MacPro3,1",
+                gpus=[bridged_nv],
+                dgpu=bridged_nv,
+                igpu=None,
+                storage=[],
+            )
+            c.custom_model = None
+
+            graphics_audio.BuildGraphicsAudio("MacPro3,1", c, config)
+
+            self.assertTrue((c.acpi_path / acpi_builder.GPU_BRIDGE_SSDT_FILENAME).is_file())
+            dp = config["DeviceProperties"]["Add"][bridged_nv.pci_path]
+            self.assertEqual(dp["agdpmod"], "vit9696")
+            self.assertEqual(dp["disable-metal"], 1)
+            self.assertEqual(dp["force-compat"], 1)
+            boot_args = config["NVRAM"]["Add"]["7C436110-AB2A-4BBB-A880-FE41995C9F82"]["boot-args"]
+            self.assertNotIn("ngfxgl=1", boot_args)
+
+            # Unresolvable slot with no acpi_path and no acpi_parent_path falls back safely to boot-args
+            c_fb, config_fb = _setup_temp_build_tree(tmp)
+            unmapped_amd = device_probe.AMD(
+                vendor_id=0x1002,
+                device_id=0x731F,
+                class_code=0x030000,
+                name="GFX0",
+                acpi_path=None,
+                pci_path="PciRoot(0x0)/Pci(0x9,0x0)/Pci(0x0,0x0)/Pci(0x0,0x0)/Pci(0x0,0x0)",
+            )
+            c_fb.computer = types.SimpleNamespace(
+                real_model="MacPro3,1",
+                gpus=[unmapped_amd],
+                dgpu=unmapped_amd,
+                igpu=None,
+                storage=[],
+            )
+            c_fb.custom_model = None
+
+            graphics_audio.BuildGraphicsAudio("MacPro3,1", c_fb, config_fb)
+
+            self.assertIsNone(
+                support.BuildSupport("MacPro3,1", c_fb, config_fb).get_item_by_kv(
+                    config_fb["ACPI"]["Add"], "Path", acpi_builder.GPU_BRIDGE_SSDT_FILENAME
+                )
+            )
+            self.assertNotIn(unmapped_amd.pci_path, config_fb["DeviceProperties"]["Add"])
+            fb_args = config_fb["NVRAM"]["Add"]["7C436110-AB2A-4BBB-A880-FE41995C9F82"]["boot-args"].split()
+            self.assertIn("agdpmod=pikera", fb_args)
+            self.assertIn("-wegtree", fb_args)
+
+    def test_device_probe_populate_pci_path_captures_ancestor_acpi_path_and_missing_hops(self):
+        # Simulated IOService hierarchy: display@0 -> br1 -> pci-bridge@0 -> br2 -> PXS1@0 (has acpi-path) -> br3 -> IOU0@3 -> PCI0
+        nodes = {
+            "gpu": {"class": "IOPCIDevice", "loc": b"0,0\x00", "acpi": None, "parent": "br1"},
+            "br1": {"class": "IOPCIBridge", "parent": "ds_br"},
+            "ds_br": {"class": "IOPCIDevice", "loc": b"0,0\x00", "acpi": None, "parent": "br2"},
+            "br2": {"class": "IOPCIBridge", "parent": "pxs1"},
+            "pxs1": {"class": "IOPCIDevice", "loc": b"0,0\x00", "acpi": "IOACPIPlane:/_SB/PCI0@0/IOU0@30000/PXS1@ffff", "parent": "br3"},
+            "br3": {"class": "IOPCIBridge", "parent": "iou0"},
+            "iou0": {"class": "IOPCIDevice", "loc": b"3,0\x00", "acpi": "IOACPIPlane:/_SB/PCI0@0/IOU0@30000", "parent": "pci0"},
+            "pci0": {"class": "IOACPIPlatformDevice", "uid": 0, "acpi": "IOACPIPlane:/_SB/PCI0@0", "parent": None},
+        }
+
+        fake_ioreg = types.SimpleNamespace(
+            kCFAllocatorDefault=None,
+            kNilOptions=0,
+            IOObjectConformsTo=lambda entry, cls: nodes[entry]["class"] == cls.decode(),
+            IORegistryEntryGetLocationInPlane=lambda entry, plane, _n: (0, nodes[entry]["loc"]),
+            IORegistryEntryCreateCFProperty=lambda entry, key, _a, _o: nodes[entry].get("uid" if key == "_UID" else "acpi"),
+            IORegistryEntryCopyPath=lambda entry, plane: nodes[entry].get("acpi"),
+            IORegistryEntryGetParentEntry=lambda entry, plane, _n: (0, nodes[entry]["parent"]),
+            IOObjectRelease=lambda entry: 0,
+            corefoundation_to_native=lambda v: v,
+            io_name_t_to_str=lambda b: b.partition(b"\0")[0].decode(),
+        )
+
+        dev = device_probe.AMD(vendor_id=0x1002, device_id=0x731F, class_code=0x030000, acpi_path=None)
+        with mock.patch.object(device_probe, "ioreg", fake_ioreg):
+            dev.populate_pci_path("gpu")
+
+        self.assertEqual(dev.pci_path, "PciRoot(0x0)/Pci(0x3,0x0)/Pci(0x0,0x0)/Pci(0x0,0x0)/Pci(0x0,0x0)")
+        self.assertEqual(dev.acpi_parent_path, "IOACPIPlane:/_SB/PCI0@0/IOU0@30000/PXS1@ffff")
+        self.assertEqual(dev.acpi_missing_hops, [(0, 0), (0, 0)])
+
+    def test_imac_legacy_gcn_power_gate_emits_direct_and_weg_cail_keys(self):
+        expected_cail = {
+            "CAIL,CAIL_DisableDrmdmaPowerGating": 1,
+            "CAIL,CAIL_DisableGfxCGPowerGating": 1,
+            "CAIL,CAIL_DisableUVDPowerGating": 1,
+            "CAIL,CAIL_DisableVCEPowerGating": 1,
+            "CAIL_DisableDrmdmaPowerGating": 1,
+            "CAIL_DisableGfxCGPowerGating": 1,
+            "CAIL_DisableUVDPowerGating": 1,
+            "CAIL_DisableVCEPowerGating": 1,
+        }
+
+        with tempfile.TemporaryDirectory() as tmp:
+            # 1. Local iMac12,2 with Pitcairn MXM (HD 7970M, no cail_properties in AMDRadeonX4000)
+            c, config = _setup_temp_build_tree(tmp)
+            dgpu = device_probe.AMD(
+                0x1002,
+                0x6800,
+                class_code=0x030000,
+                name="GFX0",
+                acpi_path="IOACPIPlane:/_SB/PCI0@0/P0P2@10000/GFX0@0",
+                pci_path="PciRoot(0x0)/Pci(0x1,0x0)/Pci(0x0,0x0)",
+            )
+            c.computer = types.SimpleNamespace(gpus=[dgpu], igpu=None, dgpu=dgpu)
+            graphics_audio.BuildGraphicsAudio("iMac12,2", c, config)
+            dp = config["DeviceProperties"]["Add"][dgpu.pci_path]
+            for k, v in expected_cail.items():
+                self.assertEqual(dp.get(k), v)
+
+            # 2. External iMac11,2 custom build with imac_model=GCN populates both candidate PCI slots
+            c2, config2 = _setup_temp_build_tree(tmp)
+            c2.custom_model = "iMac11,2"
+            c2.metal_build = True
+            c2.imac_vendor = "AMD"
+            c2.imac_model = "GCN"
+            c2.computer = types.SimpleNamespace(gpus=[], igpu=None, dgpu=None)
+            graphics_audio.BuildGraphicsAudio("iMac11,2", c2, config2)
+            for slot in ("PciRoot(0x0)/Pci(0x1,0x0)/Pci(0x0,0x0)", "PciRoot(0x0)/Pci(0x3,0x0)/Pci(0x0,0x0)"):
+                dp2 = config2["DeviceProperties"]["Add"][slot]
+                for k, v in expected_cail.items():
+                    self.assertEqual(dp2.get(k), v)
+
+            # 3. External iMac12,2 custom Lexa build on a Legacy GCN host must not leak GCN CAIL keys
+            c3, config3 = _setup_temp_build_tree(tmp)
+            host_dgpu = device_probe.AMD(
+                0x1002,
+                0x679E,
+                class_code=0x030000,
+                name="GFX2",
+                pci_path="PciRoot(0x0)/Pci(0x3,0x0)/Pci(0x0,0x0)",
+            )
+            c3.custom_model = "iMac12,2"
+            c3.metal_build = True
+            c3.imac_vendor = "AMD"
+            c3.imac_model = "Lexa"
+            c3.computer = types.SimpleNamespace(gpus=[host_dgpu], igpu=None, dgpu=host_dgpu)
+            graphics_audio.BuildGraphicsAudio("iMac12,2", c3, config3)
+            dp3 = config3["DeviceProperties"]["Add"]["PciRoot(0x0)/Pci(0x1,0x0)/Pci(0x0,0x0)"]
+            self.assertEqual(dp3.get("model"), "AMD Radeon Pro WX 3200")
+            for k in expected_cail:
+                self.assertNotIn(k, dp3)
+
+            # 4. Local iMac11,2 metal_build=True with imac_model=GCN at Pci(0x1,0x0) must not KeyError
+            c4, config4 = _setup_temp_build_tree(tmp)
+            local_112_dgpu = device_probe.AMD(
+                0x1002,
+                0x68C1,
+                class_code=0x030000,
+                name="GFX0",
+                pci_path="PciRoot(0x0)/Pci(0x1,0x0)/Pci(0x0,0x0)",
+            )
+            c4.metal_build = True
+            c4.imac_vendor = "AMD"
+            c4.imac_model = "GCN"
+            c4.computer = types.SimpleNamespace(gpus=[local_112_dgpu], igpu=None, dgpu=local_112_dgpu)
+            graphics_audio.BuildGraphicsAudio("iMac11,2", c4, config4)
+            dp4 = config4["DeviceProperties"]["Add"]["PciRoot(0x0)/Pci(0x1,0x0)/Pci(0x0,0x0)"]
+            for k, v in expected_cail.items():
+                self.assertEqual(dp4.get(k), v)
+            self.assertNotIn("PciRoot(0x0)/Pci(0x3,0x0)/Pci(0x0,0x0)", config4["DeviceProperties"]["Add"])
 
 
 if __name__ == "__main__":
