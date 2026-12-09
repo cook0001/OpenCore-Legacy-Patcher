@@ -842,6 +842,23 @@ class Phase5PackagingAndCITests(unittest.TestCase):
             self.assertEqual(len(dialogs), 1)
             self.assertEqual(flash_panel._show_disk_list.call_count, 2)
 
+    def test_release_workflows_deduplicate_prereleases_and_serialize_runs(self):
+        for workflow_name, group_prefix in (
+            ("build-app-wxpython.yml", "build-app-wxpython"),
+            ("validate-external.yml", "validate-external"),
+        ):
+            text = (REPO_ROOT / ".github/workflows" / workflow_name).read_text(encoding="utf-8")
+            self.assertIn("types: [published]", text)
+            self.assertNotIn("prereleased", text)
+            self.assertIn(f"group: {group_prefix}-${{{{ github.ref }}}}", text)
+            self.assertIn("cancel-in-progress: ${{ github.event_name == 'pull_request' }}", text)
+
+        release_yml = (REPO_ROOT / ".github/workflows/build-app-wxpython.yml").read_text(encoding="utf-8")
+        self.assertIn(
+            "if: github.event_name == 'release' && github.event.action == 'published'",
+            release_yml,
+        )
+
 
 if __name__ == "__main__":
     unittest.main()
