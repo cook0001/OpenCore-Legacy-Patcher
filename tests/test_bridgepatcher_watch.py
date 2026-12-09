@@ -808,6 +808,352 @@ class BridgePatcherWatchTests(unittest.TestCase):
         self.assertEqual(run["id"], 47909829505)
         self.assertEqual(run["workflow_path"], ".github/workflows/impersonation-watch.yml")
 
+    def test_upstream_resolved_checkmark_moves_repo_and_site_to_handled_and_routes_to_companion(self) -> None:
+        resolved_status = (
+            "✅ its README says it isn't affiliated with the project "
+            "(“patchcraft diagnostics is an independent utility maintained by patchcraft”)"
+        )
+        state_776 = {
+            "repos": {
+                "cook0001/patchcraft-diagnostics": {
+                    "first_seen": "2026-12-07",
+                    "last_seen": "2026-12-09",
+                    "resolved_since": "2026-12-09",
+                    "name": "cook0001/PatchCraft-Diagnostics",
+                    "source": "impersonation",
+                    "status": resolved_status,
+                    "what": (
+                        "presents itself as the project in its name/description, README; "
+                        "no; not a GitHub fork; owner account 2118 days old, last push 2026-12-06"
+                    ),
+                },
+                "cook0001/old-typosquat": {
+                    "name": "cook0001/Old-Typosquat",
+                    "source": "typosquat",
+                    "status": "✅ renamed to cook0001/Other-Tool",
+                },
+            },
+            "sites": {
+                "oclp.patchcraft.dev": {
+                    "name": "oclp.patchcraft.dev",
+                    "fork": True,
+                    "status": "✅ a fork's site that deceives nobody",
+                }
+            },
+            "articles": {},
+            "dismissed": {},
+        }
+        body_952 = (
+            "Repositories and websites that imitate the name are listed in #776.\n\n"
+            "| Repository | Status | What we found | Rename request | License notice | First seen | Last seen |\n"
+            "|---|---|---|---|---|---|---|\n"
+            f"| `cook0001/PatchCraft-Diagnostics` | {resolved_status} | presents itself... | — | — | 2026-12-07 | 2026-12-09 |\n"
+            "\n<!-- bridgepatcher-lookalikes -->"
+        )
+        issues = [
+            {
+                "number": 776,
+                "title": "Typosquatting",
+                "html_url": "https://github.com/bridgepatcher/BridgePatcher/issues/776",
+                "body": f"<!-- bridgepatcher-tracker -->\n{_encode_state(state_776, prefix='tracker-state')}",
+            },
+            {
+                "number": 952,
+                "title": "Lookalikes",
+                "html_url": "https://github.com/bridgepatcher/BridgePatcher/issues/952",
+                "body": body_952,
+            },
+        ]
+        matches = bw.extract_all_matches(issues)
+        self.assertEqual(matches["source"], "state_json")
+        self.assertEqual(matches["repos"], {})
+        self.assertEqual(matches["sites"], {})
+        self.assertEqual(matches["matched_issues"], [])
+        self.assertEqual(matches["handled"]["cook0001/PatchCraft-Diagnostics"]["upstream_issue"], 952)
+        self.assertEqual(matches["handled"]["oclp.patchcraft.dev"]["upstream_issue"], 952)
+        self.assertEqual(matches["handled"]["cook0001/Old-Typosquat"]["upstream_issue"], 776)
+
+        body = bw.render_issue_body(matches, {}, bw.compute_digest(matches), "2026-12-09T09:17:00Z")
+        self.assertIn("**Status:** Cleared (no longer listed)", body)
+        self.assertIn("## Upstream Handled / Archived Entries", body)
+        self.assertIn("`cook0001/PatchCraft-Diagnostics` (issue #952)", body)
+        self.assertNotIn("Maintainer audit required", body)
+
+    def test_markdown_fallback_treats_resolved_checkmark_row_as_handled(self) -> None:
+        body = (
+            "| Repository | Status | What we found |\n"
+            "|---|---|---|\n"
+            "| `cook0001/PatchCraft-Diagnostics` | ✅ its README says it isn't affiliated | old note |\n"
+            "| `oclp.patchcraft.dev` | ✅ its site no longer serves a fake 404 | old note |\n"
+            "| `cook0001/Active-Hit` | ⚠️ possible impersonation | active note |\n"
+        )
+        matches = bw.extract_matches(body)
+        self.assertEqual(matches["source"], "markdown_fallback")
+        self.assertEqual(list(matches["repos"].keys()), ["cook0001/Active-Hit"])
+        self.assertEqual(matches["sites"], {})
+        self.assertIn("cook0001/PatchCraft-Diagnostics", matches["handled"])
+        self.assertIn("oclp.patchcraft.dev", matches["handled"])
+
+    def test_discover_latest_upstream_run_matches_issue_update_window_when_resolved_without_comment(self) -> None:
+        issues = [
+            {
+                "number": 952,
+                "comments": 1,
+                "updated_at": "2026-12-09T06:54:10Z",
+                "html_url": "https://github.com/bridgepatcher/BridgePatcher/issues/952",
+            }
+        ]
+        matches = {
+            "matched_issues": [],
+            "handled": {
+                "cook0001/PatchCraft-Diagnostics": {
+                    "upstream_issue": 952,
+                    "status": "✅ its README says it isn't affiliated",
+                }
+            },
+        }
+
+        def fake_gh(method, path, token="", payload=None):
+            if "/issues/952/comments" in path:
+                return [{
+                    "user": {"type": "Bot", "login": "github-actions[bot]"},
+                    "created_at": "2026-12-07T20:20:12Z",
+                    "html_url": "https://github.com/bridgepatcher/BridgePatcher/issues/952#issuecomment-2",
+                    "body": "cook0001/PatchCraft-Diagnostics",
+                }]
+            if "/actions/runs?" in path and "2026-12-09" in path:
+                return {
+                    "workflow_runs": [
+                        {
+                            "id": 999,
+                            "run_number": 400,
+                            "name": "Unrelated CI",
+                            "path": ".github/workflows/ci.yml",
+                            "head_sha": "111111111111",
+                            "html_url": "https://github.com/bridgepatcher/BridgePatcher/actions/runs/999",
+                            "created_at": "2026-12-09T06:54:00Z",
+                            "updated_at": "2026-12-09T06:54:11Z",
+                            "conclusion": "success",
+                            "status": "completed",
+                            "event": "push",
+                        },
+                        {
+                            "id": 48300000000,
+                            "run_number": 54,
+                            "name": "Impersonation watch",
+                            "path": ".github/workflows/impersonation-watch.yml",
+                            "head_sha": "e65d138f0000",
+                            "html_url": "https://github.com/bridgepatcher/BridgePatcher/actions/runs/48300000000",
+                            "created_at": "2026-12-09T06:53:05Z",
+                            "updated_at": "2026-12-09T06:54:20Z",
+                            "conclusion": "success",
+                            "status": "completed",
+                            "event": "schedule",
+                        },
+                    ]
+                }
+            return {}
+
+        with patch.object(bw, "gh_request", side_effect=fake_gh):
+            run = bw.discover_latest_upstream_run(issues, matches, token="tok")
+
+        self.assertEqual(run["id"], 48300000000)
+        self.assertEqual(run["run_number"], 54)
+        self.assertEqual(run["matched_via"], "issue_update_window")
+        self.assertEqual(run["matched_comment_url"], "")
+
+    def test_sync_issue_refreshes_already_cleared_issue_without_duplicate_comment(self) -> None:
+        cleared_with_handled = {
+            "source": "state_json",
+            "repos": {},
+            "sites": {},
+            "handled": {
+                "cook0001/PatchCraft-Diagnostics": {
+                    "upstream_issue": 952,
+                    "status": "✅ its README says it isn't affiliated",
+                }
+            },
+            "scanned_issues": [{"number": 952, "title": "Lookalikes", "html_url": "https://github.com/bridgepatcher/BridgePatcher/issues/952"}],
+            "matched_issues": [],
+        }
+        cleared_empty = {
+            **cleared_with_handled,
+            "handled": {},
+        }
+        prev_digest = bw.compute_digest(cleared_with_handled)
+        prev_body = bw.render_issue_body(cleared_with_handled, {}, prev_digest, "2026-12-09T09:17:00Z")
+        existing = {"number": 8, "state": "open", "body": prev_body}
+        calls = []
+
+        def fake_gh(method, path, token="", payload=None):
+            calls.append((method, path, payload))
+            if method == "GET" and "/issues?" in path:
+                return [existing]
+            return {}
+
+        with patch.object(bw, "gh_request", side_effect=fake_gh):
+            res = bw.sync_issue(cleared_empty, {}, token="tok", dry_run=False, checked_at="2026-12-12T09:17:00Z")
+
+        self.assertEqual(res["action"], "refresh_cleared")
+        self.assertEqual(res["comment"], "")
+        self.assertNotIn("Upstream Handled / Archived Entries", res["body"])
+        self.assertEqual(len([m for m, _, _ in calls if m == "PATCH"]), 1)
+        self.assertEqual(len([m for m, _, _ in calls if m == "POST"]), 0)
+
+    def test_discover_latest_upstream_run_skips_skipped_issue_comment_runs(self) -> None:
+        issues = [
+            {
+                "number": 952,
+                "comments": 4,
+                "updated_at": "2026-12-09T10:52:00Z",
+                "html_url": "https://github.com/bridgepatcher/BridgePatcher/issues/952",
+            }
+        ]
+        matches = {
+            "matched_issues": [],
+            "handled": {
+                "cook0001/PatchCraft-Diagnostics": {
+                    "upstream_issue": 952,
+                    "status": "✅ handled: not an impersonation",
+                }
+            },
+        }
+
+        def fake_gh(method, path, token="", payload=None):
+            if "/issues/952/comments" in path:
+                return [{
+                    "user": {"type": "Bot", "login": "github-actions[bot]"},
+                    "created_at": "2026-12-07T20:20:12Z",
+                    "html_url": "https://github.com/bridgepatcher/BridgePatcher/issues/952#issuecomment-2",
+                    "body": "cook0001/PatchCraft-Diagnostics",
+                }]
+            if "/actions/runs?" in path and "2026-12-09" in path:
+                return {
+                    "workflow_runs": [
+                        {
+                            "id": 48284439870,
+                            "run_number": 978,
+                            "name": "PR Malware Scan",
+                            "path": ".github/workflows/malware-scan.yml",
+                            "head_sha": "2f391dfbbfff",
+                            "html_url": "https://github.com/bridgepatcher/BridgePatcher/actions/runs/48284439870",
+                            "created_at": "2026-12-09T10:45:40Z",
+                            "updated_at": "2026-12-09T10:46:24Z",
+                            "conclusion": "success",
+                            "status": "completed",
+                            "event": "pull_request_target",
+                        },
+                        {
+                            "id": 48285512187,
+                            "run_number": 375,
+                            "name": "Upstream typosquat watch",
+                            "path": ".github/workflows/upstream-typosquat-watch.yml",
+                            "head_sha": "e2bc746d7cab",
+                            "html_url": "https://github.com/bridgepatcher/BridgePatcher/actions/runs/48285512187",
+                            "created_at": "2026-12-09T10:52:01Z",
+                            "updated_at": "2026-12-09T10:52:02Z",
+                            "conclusion": "skipped",
+                            "status": "completed",
+                            "event": "issue_comment",
+                        },
+                        {
+                            "id": 48282423589,
+                            "run_number": 55,
+                            "name": "Impersonation watch",
+                            "path": ".github/workflows/impersonation-watch.yml",
+                            "head_sha": "e2bc746d7cab",
+                            "html_url": "https://github.com/bridgepatcher/BridgePatcher/actions/runs/48282423589",
+                            "created_at": "2026-12-09T10:33:54Z",
+                            "updated_at": "2026-12-09T10:34:45Z",
+                            "conclusion": "success",
+                            "status": "completed",
+                            "event": "workflow_dispatch",
+                        },
+                    ]
+                }
+            return {}
+
+        with patch.object(bw, "gh_request", side_effect=fake_gh):
+            run = bw.discover_latest_upstream_run(issues, matches, token="tok")
+
+        self.assertEqual(run["id"], 48282423589)
+        self.assertEqual(run["run_number"], 55)
+        self.assertEqual(run["conclusion"], "success")
+        self.assertEqual(run["matched_via"], "issue_update_window")
+
+    def test_workflow_discovery_skips_skipped_runs_when_outside_update_window(self) -> None:
+        issues = [
+            {
+                "number": 952,
+                "comments": 4,
+                "updated_at": "2026-12-09T18:00:00Z",
+                "html_url": "https://github.com/bridgepatcher/BridgePatcher/issues/952",
+            }
+        ]
+        matches = {
+            "matched_issues": [],
+            "handled": {
+                "cook0001/PatchCraft-Diagnostics": {
+                    "upstream_issue": 952,
+                    "status": "✅ handled: not an impersonation",
+                }
+            },
+        }
+
+        def fake_gh(method, path, token="", payload=None):
+            if "/issues/952/comments" in path:
+                return [{
+                    "user": {"type": "Bot", "login": "github-actions[bot]"},
+                    "created_at": "2026-12-07T20:20:12Z",
+                    "html_url": "https://github.com/bridgepatcher/BridgePatcher/issues/952#issuecomment-2",
+                    "body": "cook0001/PatchCraft-Diagnostics",
+                }]
+            if "/actions/runs?" in path:
+                return {"workflow_runs": []}
+            if "/actions/workflows?per_page=100" in path:
+                return {
+                    "workflows": [
+                        {"id": 1, "state": "active", "name": "Upstream typosquat watch", "path": ".github/workflows/upstream-typosquat-watch.yml"},
+                        {"id": 2, "state": "active", "name": "Impersonation watch", "path": ".github/workflows/impersonation-watch.yml"},
+                    ]
+                }
+            if "/actions/workflows/1/runs" in path:
+                return {
+                    "workflow_runs": [{
+                        "id": 375,
+                        "run_number": 375,
+                        "head_sha": "e2bc746d7cab",
+                        "html_url": "https://github.com/bridgepatcher/BridgePatcher/actions/runs/375",
+                        "created_at": "2026-12-09T18:00:01Z",
+                        "updated_at": "2026-12-09T18:00:02Z",
+                        "conclusion": "skipped",
+                        "status": "completed",
+                        "event": "issue_comment",
+                    }]
+                }
+            if "/actions/workflows/2/runs" in path:
+                return {
+                    "workflow_runs": [{
+                        "id": 48282423589,
+                        "run_number": 55,
+                        "head_sha": "e2bc746d7cab",
+                        "html_url": "https://github.com/bridgepatcher/BridgePatcher/actions/runs/48282423589",
+                        "created_at": "2026-12-09T10:33:54Z",
+                        "updated_at": "2026-12-09T10:34:45Z",
+                        "conclusion": "success",
+                        "status": "completed",
+                        "event": "workflow_dispatch",
+                    }]
+                }
+            return {}
+
+        with patch.object(bw, "gh_request", side_effect=fake_gh):
+            run = bw.discover_latest_upstream_run(issues, matches, token="tok")
+
+        self.assertEqual(run["id"], 48282423589)
+        self.assertEqual(run["run_number"], 55)
+        self.assertEqual(run["matched_via"], "workflow_discovery")
+
 
 if __name__ == "__main__":
     unittest.main()
