@@ -743,6 +743,189 @@ class Phase4USBLayoutTests(unittest.TestCase):
             self.assertEqual(manifest["TargetModel"], "MacPro6,1")
 
 
+class TestWindowsESPInstallSafeguards(unittest.TestCase):
+    def test_has_windows_bootloader_case_insensitive_and_strict(self):
+        from opencore_legacy_patcher.support import install
+
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            self.assertFalse(install.disk_installation.has_windows_bootloader(root))
+
+            # Empty EFI/Microsoft dir without bootmgfw.efi should not false-positive
+            (root / "EFI/Microsoft/Boot").mkdir(parents=True)
+            self.assertFalse(install.disk_installation.has_windows_bootloader(root))
+
+            # Standard casing
+            (root / "EFI/Microsoft/Boot/bootmgfw.efi").write_bytes(b"MZ")
+            self.assertTrue(install.disk_installation.has_windows_bootloader(root))
+
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            (root / "efi/MICROSOFT/boot").mkdir(parents=True)
+            (root / "efi/MICROSOFT/boot/BOOTMGFW.EFI").write_bytes(b"MZ")
+            self.assertTrue(install.disk_installation.has_windows_bootloader(root))
+
+    def test_mount_efi_rejects_empty_mount_point(self):
+        from opencore_legacy_patcher import constants
+        from opencore_legacy_patcher.support import install
+
+        gconst = constants.Constants()
+        installer = install.disk_installation(gconst)
+
+        def _fake_run(cmd, **kw):
+            if cmd[:3] == ["/usr/sbin/diskutil", "info", "-plist"]:
+                target = cmd[3]
+                if target == "disk0s1":
+                    return types.SimpleNamespace(
+                        returncode=0,
+                        stdout=plistlib.dumps({"ParentWholeDisk": "disk0", "MountPoint": "", "BusProtocol": "SATA"}),
+                    )
+                return types.SimpleNamespace(
+                    returncode=0,
+                    stdout=plistlib.dumps({"MediaName": "APPLE SSD", "SolidState": True}),
+                )
+            return types.SimpleNamespace(returncode=0, stdout=b"", stderr=b"")
+
+        with (
+            mock.patch("opencore_legacy_patcher.support.install.subprocess_wrapper.run_as_root", return_value=types.SimpleNamespace(returncode=0, stdout=b"", stderr=b"")),
+            mock.patch("opencore_legacy_patcher.support.install.subprocess.run", side_effect=_fake_run),
+        ):
+            self.assertIsNone(installer.mount_efi("disk0s1"))
+
+    def test_install_opencore_windows_esp_cancel_and_confirm(self):
+        from opencore_legacy_patcher import constants
+        from opencore_legacy_patcher.support import install
+
+        real_run = subprocess.run
+
+        def _make_env(base: Path):
+            mount_dir = base / "Volumes_EFI"
+            (mount_dir / "EFI/Microsoft/Boot").mkdir(parents=True)
+            (mount_dir / "EFI/Microsoft/Boot/bootmgfw.efi").write_bytes(b"WINBOOT")
+            (mount_dir / "EFI/BOOT").mkdir(parents=True)
+            (mount_dir / "EFI/BOOT/BOOTx64.efi").write_bytes(b"WINFALLBACK")
+
+            payload_root = base / "payloads"
+            (payload_root / "Icon").mkdir(parents=True)
+            for name in (".VolumeIcon.icns",):
+                (payload_root / "Icon" / name).write_bytes(b"ICNS")
+
+            gconst = constants.Constants()
+            gconst.current_path = base
+            gconst.payload_path = payload_root
+            gconst.recovery_status = False
+            gconst.boot_efi = False
+            gconst.commit_info = ("refs/tags/3.0.0", "2026-12-08", "")
+
+            oc_rel = gconst.opencore_release_folder
+            (oc_rel / "EFI/OC").mkdir(parents=True)
+            (oc_rel / "EFI/OC/OpenCore.efi").write_bytes(b"OC")
+            (oc_rel / "System/Library/CoreServices").mkdir(parents=True)
+            (oc_rel / "System/Library/CoreServices/boot.efi").write_bytes(b"BOOT")
+            (payload_root / "Tools").mkdir(parents=True, exist_ok=True)
+            (payload_root / "Icon/DriveInternal.icns").write_bytes(b"ICNS")
+            (payload_root / "Icon/DriveSSD.icns").write_bytes(b"ICNS")
+            (payload_root / "Icon/DriveExternal.icns").write_bytes(b"ICNS")
+            (payload_root / "Icon/DriveSD.icns").write_bytes(b"ICNS")
+            return gconst, mount_dir
+
+        # Case 1: callback declines -> partition untouched and cleanly unmounted
+        with tempfile.TemporaryDirectory() as tmp:
+            gconst, mount_dir = _make_env(Path(tmp))
+            unmounted = []
+
+            def _fake_run(cmd, **kw):
+                if cmd[:3] == ["/usr/sbin/diskutil", "info", "-plist"]:
+                    if cmd[3] == "disk0s1":
+                        return types.SimpleNamespace(
+                            returncode=0,
+                            stdout=plistlib.dumps({"ParentWholeDisk": "disk0", "MountPoint": str(mount_dir), "BusProtocol": "SATA"}),
+                        )
+                    return types.SimpleNamespace(
+                        returncode=0,
+                        stdout=plistlib.dumps({"MediaName": "APPLE SSD", "SolidState": True}),
+                    )
+                if cmd[:2] == ["/usr/sbin/diskutil", "umount"]:
+                    unmounted.append(Path(cmd[2]))
+                    return types.SimpleNamespace(returncode=0, stdout=b"", stderr=b"")
+                raise AssertionError(f"Unexpected mutating command on cancel: {cmd}")
+
+            installer = install.disk_installation(gconst)
+            with (
+                mock.patch("opencore_legacy_patcher.support.install.subprocess_wrapper.run_as_root", return_value=types.SimpleNamespace(returncode=0, stdout=b"", stderr=b"")),
+                mock.patch("opencore_legacy_patcher.support.install.subprocess.run", side_effect=_fake_run),
+            ):
+                ok = installer.install_opencore("disk0s1", confirm_windows_esp=lambda part, mp: False)
+
+            self.assertFalse(ok)
+            self.assertEqual(unmounted, [mount_dir])
+            self.assertFalse((mount_dir / "EFI/OC").exists())
+            self.assertFalse((mount_dir / "System").exists())
+            self.assertEqual((mount_dir / "EFI/Microsoft/Boot/bootmgfw.efi").read_bytes(), b"WINBOOT")
+            self.assertEqual((mount_dir / "EFI/BOOT/BOOTx64.efi").read_bytes(), b"WINFALLBACK")
+
+        # Case 2: callback confirms -> installs OC while preserving Windows bootloader
+        with tempfile.TemporaryDirectory() as tmp:
+            gconst, mount_dir = _make_env(Path(tmp))
+            unmounted = []
+            disklabel_calls = []
+
+            def _fake_run(cmd, **kw):
+                if cmd[:3] == ["/usr/sbin/diskutil", "info", "-plist"]:
+                    if cmd[3] == "disk0s1":
+                        return types.SimpleNamespace(
+                            returncode=0,
+                            stdout=plistlib.dumps({"ParentWholeDisk": "disk0", "MountPoint": str(mount_dir), "BusProtocol": "SATA"}),
+                        )
+                    return types.SimpleNamespace(
+                        returncode=0,
+                        stdout=plistlib.dumps({"MediaName": "APPLE SSD", "SolidState": True}),
+                    )
+                if cmd[:2] == ["/usr/sbin/diskutil", "umount"]:
+                    unmounted.append(Path(cmd[2]))
+                    return types.SimpleNamespace(returncode=0, stdout=b"", stderr=b"")
+                if cmd[0] == gconst.disklabel_path:
+                    disklabel_calls.append(cmd)
+                    return types.SimpleNamespace(returncode=0, stdout=b"", stderr=b"")
+                return real_run(cmd, **kw)
+
+            installer = install.disk_installation(gconst)
+            with (
+                mock.patch("opencore_legacy_patcher.support.install.subprocess_wrapper.run_as_root", return_value=types.SimpleNamespace(returncode=0, stdout=b"", stderr=b"")),
+                mock.patch("opencore_legacy_patcher.support.install.subprocess.run", side_effect=_fake_run),
+                self.assertLogs(level="WARNING") as logs,
+            ):
+                ok = installer.install_opencore("disk0s1", confirm_windows_esp=lambda part, mp: True)
+
+            self.assertTrue(ok)
+            self.assertEqual(unmounted, [mount_dir])
+            self.assertTrue((mount_dir / "EFI/OC/OpenCore.efi").is_file())
+            self.assertTrue((mount_dir / "System/Library/CoreServices/boot.efi").is_file())
+            self.assertEqual((mount_dir / "EFI/Microsoft/Boot/bootmgfw.efi").read_bytes(), b"WINBOOT")
+            self.assertEqual(len(disklabel_calls), 1)
+            self.assertTrue(any("EFI/Microsoft/Boot/bootmgfw.efi" in line for line in logs.output))
+
+    def test_windows_shared_esp_config_invariants(self):
+        from opencore_legacy_patcher import constants
+        from opencore_legacy_patcher.efi_builder import build
+
+        with tempfile.TemporaryDirectory() as tmp:
+            gconst = constants.Constants()
+            gconst.current_path = Path(tmp)
+            gconst.custom_model = "MacBookPro9,2"
+            gconst.validate = False
+
+            build.BuildOpenCore("MacBookPro9,2", gconst)
+            with Path(gconst.plist_path).open("rb") as handle:
+                cfg = plistlib.load(handle)
+
+            self.assertIn("\\EFI\\Microsoft\\Boot\\bootmgfw.efi", cfg["Misc"]["BlessOverride"])
+            self.assertEqual(cfg["Misc"]["Boot"]["LauncherOption"], "Full")
+            self.assertTrue(cfg["Misc"]["Security"]["AllowSetDefault"])
+            self.assertTrue(cfg["UEFI"]["Quirks"]["RequestBootVarRouting"])
+            self.assertTrue(cfg["Misc"]["Boot"]["PickerAttributes"] & 0x80)
+
+
 
 if __name__ == "__main__":
     unittest.main()

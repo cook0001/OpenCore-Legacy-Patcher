@@ -100,6 +100,19 @@ INSTALL_OC = {
     "update_patches_msg": "OpenCore has finished installing to disk.\n\nWould you like to update your root patches next? This will require a reboot.",
     "reboot_msg": "OpenCore has finished installing to disk.\n\nReboot, hold the Option key, and choose EFI Boot / OpenCore.\n\nWould you like to reboot now?",
     "eject_msg": "OpenCore has finished installing to disk.\n\nYou can eject the drive, insert it into the {model}, reboot holding Option, and select EFI Boot.",
+    "windows_esp_title": "Windows Boot Loader Detected",
+    "windows_esp_msg": (
+        "Partition {partition} already contains a Windows EFI bootloader "
+        "(EFI/Microsoft/Boot/bootmgfw.efi).\n\n"
+        "Sharing an EFI partition with Windows can cause boot conflicts when using "
+        "macOS Startup Disk, Windows Boot Camp Control Panel, or Windows Update.\n\n"
+        "For dual-boot setups, create a separate 200 MB MS-DOS (FAT) partition in Disk Utility "
+        "(for example, named OPENCORE) and install OpenCore there instead.\n\n"
+        "Do you still want to install OpenCore onto {partition}?"
+    ),
+    "windows_esp_boot_efi_note": (
+        "\n\nNote: boot_efi mode is enabled and will overwrite EFI/BOOT/BOOTx64.efi on this partition."
+    ),
 }
 
 SYS_PATCH = {

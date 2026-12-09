@@ -1,4 +1,5 @@
 import ast
+import contextlib
 import os
 import plistlib
 import runpy
@@ -27,7 +28,10 @@ class _AutoWxModule(types.ModuleType):
         self.YES = 1
         self.NO = 2
         self.OK = 4
-        self.ID_YES = 1
+        self.CANCEL = 16
+        self.ID_YES = 5103
+        self.ID_NO = 5104
+        self.ID_CANCEL = 5101
         self.YES_NO = 1
         self.NO_DEFAULT = 2
         self.ICON_WARNING = 4
@@ -537,6 +541,137 @@ class Phase5PackagingAndCITests(unittest.TestCase):
             self.assertIn('"status": "Invalid"', str(ctx.exception))
             self.assertEqual(run_mock.call_count, 2)
             self.assertEqual(sleep_mock.call_count, 0)
+
+    def test_gui_install_oc_windows_esp_warning_cancel_and_confirm(self):
+        wx_stub = _AutoWxModule("wx")
+        wx_adv = _AutoWxModule("wx.adv")
+        wx_html2 = _AutoWxModule("wx.html2")
+        wx_stub.adv = wx_adv
+        wx_stub.html2 = wx_html2
+        wx_stub.YES_NO = 0x10
+        wx_stub.NO_DEFAULT = 0x20
+        wx_stub.ICON_WARNING = 0x40
+        wx_stub.ID_YES = 5103
+        wx_stub.ID_NO = 5104
+        wx_stub.OK = 0x04
+
+        dialogs = []
+
+        class _FakeMessageDialog:
+            next_result = wx_stub.ID_NO
+
+            def __init__(self, parent, message, caption, style):
+                self.message = message
+                self.caption = caption
+                self.style = style
+                self.labels = None
+                self.destroyed = False
+                dialogs.append(self)
+
+            def SetYesNoLabels(self, yes_label, no_label):
+                self.labels = (yes_label, no_label)
+
+            def ShowModal(self):
+                return self.next_result
+
+            def Destroy(self):
+                self.destroyed = True
+
+        wx_stub.MessageDialog = _FakeMessageDialog
+
+        fake_modules = {
+            "wx": wx_stub,
+            "wx.adv": wx_adv,
+            "wx.html2": wx_html2,
+            "applescript": types.ModuleType("applescript"),
+            "markdown2": types.ModuleType("markdown2"),
+        }
+
+        with mock.patch.dict(sys.modules, fake_modules):
+            for mod_name in (
+                "opencore_legacy_patcher.wx_gui",
+                "opencore_legacy_patcher.wx_gui.gui_install_oc",
+                "opencore_legacy_patcher.wx_gui.gui_support",
+            ):
+                sys.modules.pop(mod_name, None)
+
+            from opencore_legacy_patcher import constants
+            from opencore_legacy_patcher.wx_gui import gui_install_oc, gui_support
+
+            with tempfile.TemporaryDirectory() as tmp:
+                efi_mount = Path(tmp) / "EFI_WIN"
+                (efi_mount / "EFI/Microsoft/Boot").mkdir(parents=True)
+                (efi_mount / "EFI/Microsoft/Boot/bootmgfw.efi").write_bytes(b"MZ")
+
+                gconst = constants.Constants()
+                gconst.boot_efi = True
+                gconst.custom_model = None
+                gconst.update_stage = gui_support.AutoUpdateStages.INACTIVE
+
+                panel = gui_install_oc.InstallOCPanel.__new__(gui_install_oc.InstallOCPanel)
+                panel.constants = gconst
+                panel.app = mock.Mock()
+                panel.active_step = None
+                panel.result = False
+                panel._set_step = mock.Mock()
+
+                mount_info = {
+                    "partition": "disk0s1",
+                    "mount_path": efi_mount,
+                    "sd_type": "APPLE SSD",
+                    "ssd_type": True,
+                    "disk_type": "SATA",
+                }
+
+                # Cancel path: prompts, unmounts, does not install, does not prompt reboot
+                installer_cancel = mock.Mock()
+                installer_cancel.mount_efi.return_value = mount_info
+                installer_cancel.has_windows_bootloader.return_value = True
+                _FakeMessageDialog.next_result = wx_stub.ID_NO
+                dialogs.clear()
+
+                with (
+                    mock.patch("opencore_legacy_patcher.wx_gui.gui_install_oc.gui_support.LogOutputPanel", return_value=mock.Mock(text_box=mock.Mock())),
+                    mock.patch("opencore_legacy_patcher.wx_gui.gui_install_oc.install.disk_installation", return_value=installer_cancel),
+                    mock.patch("opencore_legacy_patcher.wx_gui.gui_install_oc.gui_support.wait_for_thread", side_effect=lambda t: t.join()),
+                    mock.patch("opencore_legacy_patcher.wx_gui.gui_install_oc.gui_support.capture_logs", side_effect=lambda tb: contextlib.nullcontext()),
+                    mock.patch("opencore_legacy_patcher.wx_gui.gui_install_oc.gui_support.RestartHost") as restart_mock,
+                ):
+                    panel._run_install("disk0s1")
+
+                self.assertFalse(panel.result)
+                self.assertEqual(len(dialogs), 1)
+                self.assertIn("disk0s1", dialogs[0].message)
+                self.assertIn("EFI/BOOT/BOOTx64.efi", dialogs[0].message)
+                self.assertEqual(dialogs[0].labels, ("Install Anyway", "Cancel"))
+                self.assertTrue(dialogs[0].destroyed)
+                installer_cancel.log_windows_bootloader_warning.assert_called_once_with("disk0s1")
+                installer_cancel.unmount_efi.assert_called_once_with(efi_mount)
+                installer_cancel.install_to_mounted_efi.assert_not_called()
+                restart_mock.assert_not_called()
+
+                # Confirm path: prompts, proceeds to install_to_mounted_efi, does not double-unmount
+                installer_ok = mock.Mock()
+                installer_ok.mount_efi.return_value = mount_info
+                installer_ok.has_windows_bootloader.return_value = True
+                installer_ok.install_to_mounted_efi.return_value = True
+                _FakeMessageDialog.next_result = wx_stub.ID_YES
+                dialogs.clear()
+
+                with (
+                    mock.patch("opencore_legacy_patcher.wx_gui.gui_install_oc.gui_support.LogOutputPanel", return_value=mock.Mock(text_box=mock.Mock())),
+                    mock.patch("opencore_legacy_patcher.wx_gui.gui_install_oc.install.disk_installation", return_value=installer_ok),
+                    mock.patch("opencore_legacy_patcher.wx_gui.gui_install_oc.gui_support.wait_for_thread", side_effect=lambda t: t.join()),
+                    mock.patch("opencore_legacy_patcher.wx_gui.gui_install_oc.gui_support.capture_logs", side_effect=lambda tb: contextlib.nullcontext()),
+                    mock.patch("opencore_legacy_patcher.wx_gui.gui_install_oc.gui_support.RestartHost") as restart_mock,
+                ):
+                    panel._run_install("disk0s1")
+
+                self.assertTrue(panel.result)
+                self.assertEqual(len(dialogs), 1)
+                installer_ok.install_to_mounted_efi.assert_called_once_with(mount_info)
+                installer_ok.unmount_efi.assert_not_called()
+                restart_mock.assert_called_once()
 
 
 

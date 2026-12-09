@@ -8,6 +8,7 @@ import subprocess
 import re
 
 from pathlib import Path
+from typing import Callable, Optional
 
 from . import utilities, subprocess_wrapper
 
@@ -93,14 +94,33 @@ class disk_installation:
         return False
 
 
-    def install_opencore(self, full_disk_identifier: str):
+    @staticmethod
+    def has_windows_bootloader(mount_path: Path) -> bool:
+        current = mount_path
+        for segment in ("efi", "microsoft", "boot", "bootmgfw.efi"):
+            if not current.is_dir():
+                return False
+            matched = None
+            try:
+                for entry in current.iterdir():
+                    if entry.name.lower() == segment:
+                        matched = entry
+                        break
+            except OSError:
+                return False
+            if matched is None:
+                return False
+            current = matched
+        return current.is_file()
+
+    def mount_efi(self, full_disk_identifier: str) -> Optional[dict]:
         # TODO: Apple Script fails in Yosemite(?) and older
         logging.info(f"Mounting partition: {full_disk_identifier}")
         result = subprocess_wrapper.run_as_root(["/usr/sbin/diskutil", "mount", full_disk_identifier], stdout=subprocess.PIPE, stderr=subprocess.PIPE)
         if result.returncode != 0:
             logging.info("Mount failed")
             subprocess_wrapper.log(result)
-            return
+            return None
 
         partition_info = plistlib.loads(subprocess.run(["/usr/sbin/diskutil", "info", "-plist", full_disk_identifier], stdout=subprocess.PIPE).stdout.decode().strip().encode())
         parent_disk = partition_info["ParentWholeDisk"]
@@ -110,74 +130,128 @@ class disk_installation:
             ssd_type = drive_host_info["SolidState"]
         except KeyError:
             ssd_type = False
-        mount_path = Path(partition_info["MountPoint"])
-        disk_type = partition_info["BusProtocol"]
+        mount_point = partition_info.get("MountPoint", "")
+        disk_type = partition_info.get("BusProtocol", "")
+
+        if not mount_point or not Path(mount_point).exists():
+            logging.info("EFI failed to mount!")
+            return None
+
+        return {
+            "partition": full_disk_identifier,
+            "mount_path": Path(mount_point),
+            "sd_type": sd_type,
+            "ssd_type": ssd_type,
+            "disk_type": disk_type,
+        }
+
+    def unmount_efi(self, mount_path: Path) -> None:
+        if not self.constants.recovery_status:
+            logging.info("Unmounting EFI partition")
+            subprocess.run(["/usr/sbin/diskutil", "umount", mount_path], stdout=subprocess.PIPE).stdout.decode().strip().encode()
+
+    def log_windows_bootloader_warning(self, full_disk_identifier: str) -> None:
+        logging.warning(f"Windows Boot Loader detected on {full_disk_identifier} (EFI/Microsoft/Boot/bootmgfw.efi)")
+        logging.warning("Sharing an EFI partition with Windows can cause Startup Disk, Boot Camp, and Windows Update boot conflicts.")
+        logging.warning("A dedicated 200MB FAT32 partition (for example, OPENCORE) is recommended.")
+        if self.constants.boot_efi is True:
+            logging.warning("boot_efi is enabled and will overwrite EFI/BOOT/BOOTx64.efi on this partition.")
+
+    def install_to_mounted_efi(self, mount_info: dict) -> bool:
+        mount_path: Path = mount_info["mount_path"]
+        sd_type = mount_info["sd_type"]
+        ssd_type = mount_info["ssd_type"]
+        disk_type = mount_info["disk_type"]
 
         if not mount_path.exists():
             logging.info("EFI failed to mount!")
             return False
 
-        if (mount_path / Path("EFI/OC")).exists():
-            logging.info("Removing preexisting EFI/OC folder")
-            subprocess.run(["/bin/rm", "-rf", mount_path / Path("EFI/OC")], stdout=subprocess.PIPE, stderr=subprocess.PIPE)
+        try:
+            if (mount_path / Path("EFI/OC")).exists():
+                logging.info("Removing preexisting EFI/OC folder")
+                subprocess.run(["/bin/rm", "-rf", mount_path / Path("EFI/OC")], stdout=subprocess.PIPE, stderr=subprocess.PIPE)
 
-        if (mount_path / Path("System")).exists():
-            logging.info("Removing preexisting System folder")
-            subprocess.run(["/bin/rm", "-rf", mount_path / Path("System")], stdout=subprocess.PIPE, stderr=subprocess.PIPE)
+            if (mount_path / Path("System")).exists():
+                logging.info("Removing preexisting System folder")
+                subprocess.run(["/bin/rm", "-rf", mount_path / Path("System")], stdout=subprocess.PIPE, stderr=subprocess.PIPE)
 
-        if (mount_path / Path("boot.efi")).exists():
-            logging.info("Removing preexisting boot.efi")
-            subprocess.run(["/bin/rm", mount_path / Path("boot.efi")], stdout=subprocess.PIPE, stderr=subprocess.PIPE)
+            if (mount_path / Path("boot.efi")).exists():
+                logging.info("Removing preexisting boot.efi")
+                subprocess.run(["/bin/rm", mount_path / Path("boot.efi")], stdout=subprocess.PIPE, stderr=subprocess.PIPE)
 
-        logging.info("Copying OpenCore onto EFI partition")
-        subprocess.run(["/bin/mkdir", "-p", mount_path / Path("EFI")], stdout=subprocess.PIPE, stderr=subprocess.PIPE)
-        subprocess.run(["/bin/cp", "-r", self.constants.opencore_release_folder / Path("EFI/OC"), mount_path / Path("EFI/OC")], stdout=subprocess.PIPE, stderr=subprocess.PIPE)
-        subprocess.run(["/bin/cp", "-r", self.constants.opencore_release_folder / Path("System"), mount_path / Path("System")], stdout=subprocess.PIPE, stderr=subprocess.PIPE)
+            logging.info("Copying OpenCore onto EFI partition")
+            subprocess.run(["/bin/mkdir", "-p", mount_path / Path("EFI")], stdout=subprocess.PIPE, stderr=subprocess.PIPE)
+            subprocess.run(["/bin/cp", "-r", self.constants.opencore_release_folder / Path("EFI/OC"), mount_path / Path("EFI/OC")], stdout=subprocess.PIPE, stderr=subprocess.PIPE)
+            subprocess.run(["/bin/cp", "-r", self.constants.opencore_release_folder / Path("System"), mount_path / Path("System")], stdout=subprocess.PIPE, stderr=subprocess.PIPE)
 
-        if Path(self.constants.opencore_release_folder / Path("boot.efi")).exists():
-            subprocess.run(["/bin/cp", self.constants.opencore_release_folder / Path("boot.efi"), mount_path / Path("boot.efi")], stdout=subprocess.PIPE, stderr=subprocess.PIPE)
+            if Path(self.constants.opencore_release_folder / Path("boot.efi")).exists():
+                subprocess.run(["/bin/cp", self.constants.opencore_release_folder / Path("boot.efi"), mount_path / Path("boot.efi")], stdout=subprocess.PIPE, stderr=subprocess.PIPE)
 
-        if self.constants.boot_efi is True:
-            logging.info("Converting Bootstrap to BOOTx64.efi")
-            if (mount_path / Path("EFI/BOOT")).exists():
-                subprocess.run(["/bin/rm", "-rf", mount_path / Path("EFI/BOOT")], stdout=subprocess.PIPE, stderr=subprocess.PIPE)
-            Path(mount_path / Path("EFI/BOOT")).mkdir()
-            subprocess.run(["/bin/mv", mount_path / Path("System/Library/CoreServices/boot.efi"), mount_path / Path("EFI/BOOT/BOOTx64.efi")], stdout=subprocess.PIPE, stderr=subprocess.PIPE)
-            subprocess.run(["/bin/rm", "-rf", mount_path / Path("System")], stdout=subprocess.PIPE, stderr=subprocess.PIPE)
+            if self.constants.boot_efi is True:
+                logging.info("Converting Bootstrap to BOOTx64.efi")
+                if (mount_path / Path("EFI/BOOT")).exists():
+                    subprocess.run(["/bin/rm", "-rf", mount_path / Path("EFI/BOOT")], stdout=subprocess.PIPE, stderr=subprocess.PIPE)
+                Path(mount_path / Path("EFI/BOOT")).mkdir(parents=True, exist_ok=True)
+                subprocess.run(["/bin/mv", mount_path / Path("System/Library/CoreServices/boot.efi"), mount_path / Path("EFI/BOOT/BOOTx64.efi")], stdout=subprocess.PIPE, stderr=subprocess.PIPE)
+                subprocess.run(["/bin/rm", "-rf", mount_path / Path("System")], stdout=subprocess.PIPE, stderr=subprocess.PIPE)
 
-        if self._determine_sd_card(sd_type) is True:
-            logging.info("Adding SD Card icon")
-            subprocess.run(["/bin/cp", self.constants.icon_path_sd, mount_path], stdout=subprocess.PIPE, stderr=subprocess.PIPE)
-        elif ssd_type is True:
-            logging.info("Adding SSD icon")
-            subprocess.run(["/bin/cp", self.constants.icon_path_ssd, mount_path], stdout=subprocess.PIPE, stderr=subprocess.PIPE)
-        elif disk_type == "USB":
-            logging.info("Adding External USB Drive icon")
-            subprocess.run(["/bin/cp", self.constants.icon_path_external, mount_path], stdout=subprocess.PIPE, stderr=subprocess.PIPE)
-        else:
-            logging.info("Adding Internal Drive icon")
-            subprocess.run(["/bin/cp", self.constants.icon_path_internal, mount_path], stdout=subprocess.PIPE, stderr=subprocess.PIPE)
+            if self._determine_sd_card(sd_type) is True:
+                logging.info("Adding SD Card icon")
+                subprocess.run(["/bin/cp", self.constants.icon_path_sd, mount_path], stdout=subprocess.PIPE, stderr=subprocess.PIPE)
+            elif ssd_type is True:
+                logging.info("Adding SSD icon")
+                subprocess.run(["/bin/cp", self.constants.icon_path_ssd, mount_path], stdout=subprocess.PIPE, stderr=subprocess.PIPE)
+            elif disk_type == "USB":
+                logging.info("Adding External USB Drive icon")
+                subprocess.run(["/bin/cp", self.constants.icon_path_external, mount_path], stdout=subprocess.PIPE, stderr=subprocess.PIPE)
+            else:
+                logging.info("Adding Internal Drive icon")
+                subprocess.run(["/bin/cp", self.constants.icon_path_internal, mount_path], stdout=subprocess.PIPE, stderr=subprocess.PIPE)
 
-        if (mount_path / Path("System/Library/CoreServices")).exists():
-            logging.info("Adding boot picker label")
-            commit_branch = (self.constants.commit_info[0] or "") if self.constants.commit_info else ""
-            subprocess.run(
-                [
-                    self.constants.disklabel_path,
-                    "-e",
-                    f"OCLP {self.constants.patcher_version}{' Nightly' if not commit_branch.startswith('refs/tags') else ''} ({'SSD' if ssd_type else 'USB' if disk_type == 'USB' else 'SD Card' if self._determine_sd_card(sd_type) else 'HDD'})",
-                    mount_path / Path("System/Library/CoreServices/.disk_label"),
-                    mount_path / Path("System/Library/CoreServices/.disk_label_2x"),
-                ],
-                check=True,
-            )
+            if (mount_path / Path("System/Library/CoreServices")).exists():
+                logging.info("Adding boot picker label")
+                commit_branch = (self.constants.commit_info[0] or "") if self.constants.commit_info else ""
+                subprocess.run(
+                    [
+                        self.constants.disklabel_path,
+                        "-e",
+                        f"OCLP {self.constants.patcher_version}{' Nightly' if not commit_branch.startswith('refs/tags') else ''} ({'SSD' if ssd_type else 'USB' if disk_type == 'USB' else 'SD Card' if self._determine_sd_card(sd_type) else 'HDD'})",
+                        mount_path / Path("System/Library/CoreServices/.disk_label"),
+                        mount_path / Path("System/Library/CoreServices/.disk_label_2x"),
+                    ],
+                    check=True,
+                )
 
-
-        logging.info("Cleaning install location")
-        if not self.constants.recovery_status:
-            logging.info("Unmounting EFI partition")
-            subprocess.run(["/usr/sbin/diskutil", "umount", mount_path], stdout=subprocess.PIPE).stdout.decode().strip().encode()
+            logging.info("Cleaning install location")
+        finally:
+            self.unmount_efi(mount_path)
 
         logging.info("OpenCore transfer complete")
 
         return True
+
+    def install_opencore(
+        self,
+        full_disk_identifier: str,
+        confirm_windows_esp: Optional[Callable[[str, Path], bool]] = None,
+    ) -> bool:
+        mount_info = self.mount_efi(full_disk_identifier)
+        if mount_info is None:
+            return False
+
+        mount_path = mount_info["mount_path"]
+        if self.has_windows_bootloader(mount_path):
+            self.log_windows_bootloader_warning(full_disk_identifier)
+            if confirm_windows_esp is not None:
+                proceed = False
+                try:
+                    proceed = bool(confirm_windows_esp(full_disk_identifier, mount_path))
+                finally:
+                    if not proceed:
+                        logging.info("OpenCore installation cancelled by user")
+                        self.unmount_efi(mount_path)
+                if not proceed:
+                    return False
+
+        return self.install_to_mounted_efi(mount_info)
