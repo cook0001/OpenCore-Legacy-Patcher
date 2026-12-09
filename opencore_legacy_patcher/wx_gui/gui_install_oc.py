@@ -182,6 +182,22 @@ class InstallOCPanel(wx.Panel):
         step.SetSizer(outer)
         self._set_step(step)
 
+    def _confirm_windows_esp(self, partition: str) -> bool:
+        message = gui_strings.INSTALL_OC["windows_esp_msg"].format(partition=partition)
+        if self.constants.boot_efi is True:
+            message += gui_strings.INSTALL_OC["windows_esp_boot_efi_note"]
+        dlg = wx.MessageDialog(
+            self.app,
+            message,
+            gui_strings.INSTALL_OC["windows_esp_title"],
+            wx.YES_NO | wx.NO_DEFAULT | wx.ICON_WARNING,
+        )
+        dlg.SetYesNoLabels("Install Anyway", "Cancel")
+        try:
+            return dlg.ShowModal() == wx.ID_YES
+        finally:
+            dlg.Destroy()
+
     def _run_install(self, partition: str) -> None:
         log_panel = gui_support.LogOutputPanel(
             self,
@@ -191,20 +207,60 @@ class InstallOCPanel(wx.Panel):
         self._set_step(log_panel)
         self.result = False
 
+        installer = install.disk_installation(self.constants)
+        mount_info = None
+
         self.app.set_busy(True, "installing OpenCore")
         try:
-            def _worker():
-                logging.info(f"Installing OpenCore to {partition}")
-                with gui_support.capture_logs(log_panel.text_box):
+            with gui_support.capture_logs(log_panel.text_box):
+                def _mount_worker():
+                    nonlocal mount_info
+                    logging.info(f"Installing OpenCore to {partition}")
                     try:
-                        self.result = install.disk_installation(self.constants).install_opencore(partition)
+                        mount_info = installer.mount_efi(partition)
                     except Exception:
-                        logging.error("An internal error occurred while installing:\n")
+                        logging.error("An internal error occurred while mounting EFI:\n")
                         logging.error(traceback.format_exc())
 
-            thread = threading.Thread(target=_worker)
-            thread.start()
-            gui_support.wait_for_thread(thread)
+                mount_thread = threading.Thread(target=_mount_worker)
+                mount_thread.start()
+                gui_support.wait_for_thread(mount_thread)
+
+                if mount_info is not None:
+                    install_started = False
+                    try:
+                        proceed = True
+                        if installer.has_windows_bootloader(mount_info["mount_path"]):
+                            installer.log_windows_bootloader_warning(partition)
+                            proceed = self._confirm_windows_esp(partition)
+                            if not proceed:
+                                logging.info("OpenCore installation cancelled by user")
+
+                        if proceed:
+                            install_started = True
+
+                            def _install_worker():
+                                try:
+                                    self.result = installer.install_to_mounted_efi(mount_info)
+                                except Exception:
+                                    logging.error("An internal error occurred while installing:\n")
+                                    logging.error(traceback.format_exc())
+
+                            install_thread = threading.Thread(target=_install_worker)
+                            install_thread.start()
+                            gui_support.wait_for_thread(install_thread)
+                    finally:
+                        if not install_started:
+                            def _unmount_worker():
+                                try:
+                                    installer.unmount_efi(mount_info["mount_path"])
+                                except Exception:
+                                    logging.error("An internal error occurred while unmounting EFI:\n")
+                                    logging.error(traceback.format_exc())
+
+                            unmount_thread = threading.Thread(target=_unmount_worker)
+                            unmount_thread.start()
+                            gui_support.wait_for_thread(unmount_thread)
         finally:
             self.app.set_busy(False)
 

@@ -1,4 +1,5 @@
 import ast
+import contextlib
 import os
 import plistlib
 import runpy
@@ -27,7 +28,10 @@ class _AutoWxModule(types.ModuleType):
         self.YES = 1
         self.NO = 2
         self.OK = 4
-        self.ID_YES = 1
+        self.CANCEL = 16
+        self.ID_YES = 5103
+        self.ID_NO = 5104
+        self.ID_CANCEL = 5101
         self.YES_NO = 1
         self.NO_DEFAULT = 2
         self.ICON_WARNING = 4
@@ -311,6 +315,78 @@ class Phase5PackagingAndCITests(unittest.TestCase):
                     installer_partition_size="19G",
                 )
 
+                # Verify single-partition mode overrides OCPBP, targets disk4s3 for script/assets/validation
+                panel.build_ocpbp_usb = True
+                panel.ocpbp_requested = True
+                panel.ocpbp_checkbox = None
+                part_target = {
+                    "identifier": "/dev/disk4s3",
+                    "partition": "disk4s3",
+                    "name": "SequoiaPart",
+                    "size": 25_000_000_000,
+                    "fs": "hfs",
+                }
+                with mock.patch("opencore_legacy_patcher.wx_gui.gui_macos_installer_flash.wx.MessageBox", return_value=wx_stub.NO) as part_msgbox:
+                    panel.on_select_disk(disk, installer, target_partition=part_target)
+                self.assertFalse(panel.build_ocpbp_usb)
+                self.assertEqual(panel.selected_target_partition, "/dev/disk4s3")
+                part_msgbox.assert_called_once()
+                self.assertIn("disk4s3", part_msgbox.call_args.args[0])
+                self.assertIn("remain untouched", part_msgbox.call_args.args[0])
+
+                with (
+                    mock.patch("opencore_legacy_patcher.wx_gui.gui_macos_installer_flash.gui_support.wait_for_thread", side_effect=lambda t: t.join()),
+                    mock.patch("opencore_legacy_patcher.wx_gui.gui_macos_installer_flash.macos_installer_handler.InstallerCreation.generate_installer_creation_script", return_value=True) as gen_part_script,
+                ):
+                    ok_part = panel._prepare_resources(
+                        "/Applications/Install macOS Sequoia.app",
+                        "/dev/disk4",
+                        target_partition="/dev/disk4s3",
+                    )
+                self.assertTrue(ok_part)
+                gen_part_script.assert_called_once_with(
+                    gconst.payload_path,
+                    "/Applications/Install macOS Sequoia.app",
+                    "/dev/disk4",
+                    target_partition="/dev/disk4s3",
+                )
+
+                part_mount = Path(tmp) / "Part_s3"
+                (part_mount / "System/Library/CoreServices").mkdir(parents=True)
+                with (part_mount / "System/Library/CoreServices/SystemVersion.plist").open("wb") as handle:
+                    plistlib.dump({"ProductVersion": "15.2", "ProductBuildVersion": "24C101"}, handle)
+
+                autopkg_part_mock = mock.Mock()
+                metallib_part_mock = mock.Mock()
+                kdk_part_mock = mock.Mock()
+                panel._auto_package_handler = autopkg_part_mock
+                panel._chainload_metallib = metallib_part_mock
+                panel._kdk_chainload = kdk_part_mock
+                asset_state_part = {
+                    "stage": "",
+                    "detail": "",
+                    "download": None,
+                    "copy_label": None,
+                    "copy_base_mb": 0.0,
+                    "failed": [],
+                }
+                with mock.patch(
+                    "opencore_legacy_patcher.wx_gui.gui_macos_installer_flash.utilities.grab_mount_point_from_disk",
+                    side_effect=lambda dev: str(part_mount) if dev == "/dev/disk4s3" else "",
+                ):
+                    panel._install_installer_pkg("/dev/disk4", "disk4", asset_state_part, installer_partition="/dev/disk4s3")
+                self.assertEqual(autopkg_part_mock.call_args.args[0], part_mount / "Library/Packages")
+                self.assertEqual(metallib_part_mock.call_args.args[2], part_mount / "Library/Packages")
+                self.assertEqual(kdk_part_mock.call_args.args[2], part_mount / "Library/Packages")
+
+                # Verify _validate_installer_pkg reports clean error when mount point cannot be resolved
+                with (
+                    mock.patch("opencore_legacy_patcher.wx_gui.gui_macos_installer_flash.gui_support.wait_for_thread", side_effect=lambda t: t.join()),
+                    mock.patch("opencore_legacy_patcher.wx_gui.gui_macos_installer_flash.utilities.grab_mount_point_from_disk", return_value=""),
+                ):
+                    err = panel._validate_installer_pkg("/dev/disk4", installer_partition="/dev/disk4s3")
+                self.assertIn("/dev/disk4s3", err)
+
     def test_gui_build_panel_enforces_usb_efi_flags_without_mutating_session_constants(self):
         wx_stub = _AutoWxModule("wx")
         wx_adv = _AutoWxModule("wx.adv")
@@ -465,6 +541,306 @@ class Phase5PackagingAndCITests(unittest.TestCase):
             self.assertIn('"status": "Invalid"', str(ctx.exception))
             self.assertEqual(run_mock.call_count, 2)
             self.assertEqual(sleep_mock.call_count, 0)
+
+    def test_gui_install_oc_windows_esp_warning_cancel_and_confirm(self):
+        wx_stub = _AutoWxModule("wx")
+        wx_adv = _AutoWxModule("wx.adv")
+        wx_html2 = _AutoWxModule("wx.html2")
+        wx_stub.adv = wx_adv
+        wx_stub.html2 = wx_html2
+        wx_stub.YES_NO = 0x10
+        wx_stub.NO_DEFAULT = 0x20
+        wx_stub.ICON_WARNING = 0x40
+        wx_stub.ID_YES = 5103
+        wx_stub.ID_NO = 5104
+        wx_stub.OK = 0x04
+
+        dialogs = []
+
+        class _FakeMessageDialog:
+            next_result = wx_stub.ID_NO
+
+            def __init__(self, parent, message, caption, style):
+                self.message = message
+                self.caption = caption
+                self.style = style
+                self.labels = None
+                self.destroyed = False
+                dialogs.append(self)
+
+            def SetYesNoLabels(self, yes_label, no_label):
+                self.labels = (yes_label, no_label)
+
+            def ShowModal(self):
+                return self.next_result
+
+            def Destroy(self):
+                self.destroyed = True
+
+        wx_stub.MessageDialog = _FakeMessageDialog
+
+        fake_modules = {
+            "wx": wx_stub,
+            "wx.adv": wx_adv,
+            "wx.html2": wx_html2,
+            "applescript": types.ModuleType("applescript"),
+            "markdown2": types.ModuleType("markdown2"),
+        }
+
+        with mock.patch.dict(sys.modules, fake_modules):
+            for mod_name in (
+                "opencore_legacy_patcher.wx_gui",
+                "opencore_legacy_patcher.wx_gui.gui_install_oc",
+                "opencore_legacy_patcher.wx_gui.gui_support",
+            ):
+                sys.modules.pop(mod_name, None)
+
+            from opencore_legacy_patcher import constants
+            from opencore_legacy_patcher.wx_gui import gui_install_oc, gui_support
+
+            with tempfile.TemporaryDirectory() as tmp:
+                efi_mount = Path(tmp) / "EFI_WIN"
+                (efi_mount / "EFI/Microsoft/Boot").mkdir(parents=True)
+                (efi_mount / "EFI/Microsoft/Boot/bootmgfw.efi").write_bytes(b"MZ")
+
+                gconst = constants.Constants()
+                gconst.boot_efi = True
+                gconst.custom_model = None
+                gconst.update_stage = gui_support.AutoUpdateStages.INACTIVE
+
+                panel = gui_install_oc.InstallOCPanel.__new__(gui_install_oc.InstallOCPanel)
+                panel.constants = gconst
+                panel.app = mock.Mock()
+                panel.active_step = None
+                panel.result = False
+                panel._set_step = mock.Mock()
+
+                mount_info = {
+                    "partition": "disk0s1",
+                    "mount_path": efi_mount,
+                    "sd_type": "APPLE SSD",
+                    "ssd_type": True,
+                    "disk_type": "SATA",
+                }
+
+                # Cancel path: prompts, unmounts, does not install, does not prompt reboot
+                installer_cancel = mock.Mock()
+                installer_cancel.mount_efi.return_value = mount_info
+                installer_cancel.has_windows_bootloader.return_value = True
+                _FakeMessageDialog.next_result = wx_stub.ID_NO
+                dialogs.clear()
+
+                with (
+                    mock.patch("opencore_legacy_patcher.wx_gui.gui_install_oc.gui_support.LogOutputPanel", return_value=mock.Mock(text_box=mock.Mock())),
+                    mock.patch("opencore_legacy_patcher.wx_gui.gui_install_oc.install.disk_installation", return_value=installer_cancel),
+                    mock.patch("opencore_legacy_patcher.wx_gui.gui_install_oc.gui_support.wait_for_thread", side_effect=lambda t: t.join()),
+                    mock.patch("opencore_legacy_patcher.wx_gui.gui_install_oc.gui_support.capture_logs", side_effect=lambda tb: contextlib.nullcontext()),
+                    mock.patch("opencore_legacy_patcher.wx_gui.gui_install_oc.gui_support.RestartHost") as restart_mock,
+                ):
+                    panel._run_install("disk0s1")
+
+                self.assertFalse(panel.result)
+                self.assertEqual(len(dialogs), 1)
+                self.assertIn("disk0s1", dialogs[0].message)
+                self.assertIn("EFI/BOOT/BOOTx64.efi", dialogs[0].message)
+                self.assertEqual(dialogs[0].labels, ("Install Anyway", "Cancel"))
+                self.assertTrue(dialogs[0].destroyed)
+                installer_cancel.log_windows_bootloader_warning.assert_called_once_with("disk0s1")
+                installer_cancel.unmount_efi.assert_called_once_with(efi_mount)
+                installer_cancel.install_to_mounted_efi.assert_not_called()
+                restart_mock.assert_not_called()
+
+                # Confirm path: prompts, proceeds to install_to_mounted_efi, does not double-unmount
+                installer_ok = mock.Mock()
+                installer_ok.mount_efi.return_value = mount_info
+                installer_ok.has_windows_bootloader.return_value = True
+                installer_ok.install_to_mounted_efi.return_value = True
+                _FakeMessageDialog.next_result = wx_stub.ID_YES
+                dialogs.clear()
+
+                with (
+                    mock.patch("opencore_legacy_patcher.wx_gui.gui_install_oc.gui_support.LogOutputPanel", return_value=mock.Mock(text_box=mock.Mock())),
+                    mock.patch("opencore_legacy_patcher.wx_gui.gui_install_oc.install.disk_installation", return_value=installer_ok),
+                    mock.patch("opencore_legacy_patcher.wx_gui.gui_install_oc.gui_support.wait_for_thread", side_effect=lambda t: t.join()),
+                    mock.patch("opencore_legacy_patcher.wx_gui.gui_install_oc.gui_support.capture_logs", side_effect=lambda tb: contextlib.nullcontext()),
+                    mock.patch("opencore_legacy_patcher.wx_gui.gui_install_oc.gui_support.RestartHost") as restart_mock,
+                ):
+                    panel._run_install("disk0s1")
+
+                self.assertTrue(panel.result)
+                self.assertEqual(len(dialogs), 1)
+                installer_ok.install_to_mounted_efi.assert_called_once_with(mount_info)
+                installer_ok.unmount_efi.assert_not_called()
+                restart_mock.assert_called_once()
+
+    def test_gui_tahoe_fusion_drive_warnings_in_download_and_flash(self):
+        wx_stub = _AutoWxModule("wx")
+        wx_adv = _AutoWxModule("wx.adv")
+        wx_html2 = _AutoWxModule("wx.html2")
+        wx_stub.adv = wx_adv
+        wx_stub.html2 = wx_html2
+        wx_stub.YES_NO = 0x10
+        wx_stub.CANCEL = 0x20
+        wx_stub.ICON_WARNING = 0x40
+        wx_stub.ID_YES = 5103
+        wx_stub.ID_NO = 5104
+        wx_stub.ID_CANCEL = 5101
+        wx_stub.OK = 0x04
+
+        dialogs = []
+
+        class _FakeMessageDialog:
+            next_result = wx_stub.ID_CANCEL
+
+            def __init__(self, parent, message, caption, style):
+                self.message = message
+                self.caption = caption
+                self.style = style
+                self.labels = None
+                self.destroyed = False
+                dialogs.append(self)
+
+            def SetYesNoCancelLabels(self, yes_label, no_label, cancel_label):
+                self.labels = (yes_label, no_label, cancel_label)
+
+            def ShowModal(self):
+                return self.next_result
+
+            def Destroy(self):
+                self.destroyed = True
+
+        wx_stub.MessageDialog = _FakeMessageDialog
+
+        fake_modules = {
+            "wx": wx_stub,
+            "wx.adv": wx_adv,
+            "wx.html2": wx_html2,
+            "applescript": types.ModuleType("applescript"),
+            "markdown2": types.ModuleType("markdown2"),
+        }
+
+        with mock.patch.dict(sys.modules, fake_modules):
+            for mod_name in (
+                "opencore_legacy_patcher.wx_gui",
+                "opencore_legacy_patcher.wx_gui.gui_macos_installer_download",
+                "opencore_legacy_patcher.wx_gui.gui_macos_installer_flash",
+                "opencore_legacy_patcher.wx_gui.gui_support",
+            ):
+                sys.modules.pop(mod_name, None)
+
+            from opencore_legacy_patcher import constants
+            from opencore_legacy_patcher.wx_gui import gui_macos_installer_download, gui_macos_installer_flash
+
+            gconst = constants.Constants()
+            gconst.computer = types.SimpleNamespace(real_model="iMac19,1")
+            gconst.custom_model = None
+
+            # 1) Catalog download panel: Tahoe + Fusion -> warns, Cancel aborts, View Issue opens #1167
+            dl_panel = gui_macos_installer_download.macOSInstallerCatalogPanel.__new__(
+                gui_macos_installer_download.macOSInstallerCatalogPanel
+            )
+            dl_panel.constants = gconst
+            dl_panel.app = mock.Mock()
+            dl_panel.list = mock.Mock()
+            dl_panel.list.GetFirstSelected.return_value = 0
+
+            tahoe_entry = {
+                "Version": "26.7.3",
+                "Build": "25G342",
+                "InstallAssistant": {"XNUMajor": 25, "Size": 16_000_000_000, "URL": "https://example.invalid/InstallAssistant.pkg"},
+            }
+            sequoia_entry = {
+                "Version": "15.5",
+                "Build": "24F74",
+                "InstallAssistant": {"XNUMajor": 24, "Size": 15_000_000_000, "URL": "https://example.invalid/InstallAssistant.pkg"},
+            }
+
+            _FakeMessageDialog.next_result = wx_stub.ID_CANCEL
+            dialogs.clear()
+            with (
+                mock.patch("opencore_legacy_patcher.wx_gui.gui_macos_installer_download.utilities.detect_fusion_drive", return_value=True),
+                mock.patch("opencore_legacy_patcher.wx_gui.gui_macos_installer_download.utilities.get_free_space") as space_mock,
+            ):
+                dl_panel._on_download_installer([tahoe_entry])
+            self.assertEqual(len(dialogs), 1)
+            self.assertIn("Fusion Drive", dialogs[0].message)
+            self.assertTrue(dialogs[0].destroyed)
+            space_mock.assert_not_called()
+
+            # View GitHub Issue opens #1167 and aborts download
+            _FakeMessageDialog.next_result = wx_stub.ID_YES
+            dialogs.clear()
+            with (
+                mock.patch("opencore_legacy_patcher.wx_gui.gui_macos_installer_download.utilities.detect_fusion_drive", return_value=True),
+                mock.patch("opencore_legacy_patcher.wx_gui.gui_macos_installer_download.webbrowser.open") as web_mock,
+                mock.patch("opencore_legacy_patcher.wx_gui.gui_macos_installer_download.utilities.get_free_space") as space_mock,
+            ):
+                dl_panel._on_download_installer([tahoe_entry])
+            web_mock.assert_called_once_with("https://github.com/dortania/OpenCore-Legacy-Patcher/issues/1167")
+            space_mock.assert_not_called()
+
+            # Sequoia on Fusion Drive does NOT trigger Tahoe Fusion warning
+            dialogs.clear()
+            with (
+                mock.patch("opencore_legacy_patcher.wx_gui.gui_macos_installer_download.utilities.detect_fusion_drive", return_value=True),
+                mock.patch("opencore_legacy_patcher.wx_gui.gui_macos_installer_download.utilities.get_free_space", return_value=0),
+            ):
+                dl_panel._on_download_installer([sequoia_entry])
+            # Only the Insufficient Space dialog is shown, not the Fusion warning
+            self.assertEqual(len(dialogs), 1)
+            self.assertEqual(dialogs[0].caption, "Insufficient Space")
+
+            # Custom model (external target) skips host Fusion warning
+            gconst.custom_model = "MacPro6,1"
+            dialogs.clear()
+            with (
+                mock.patch("opencore_legacy_patcher.wx_gui.gui_macos_installer_download.utilities.detect_fusion_drive", return_value=True),
+                mock.patch("opencore_legacy_patcher.wx_gui.gui_macos_installer_download.utilities.get_free_space", return_value=0),
+            ):
+                dl_panel._on_download_installer([tahoe_entry])
+            self.assertEqual(len(dialogs), 1)
+            self.assertEqual(dialogs[0].caption, "Insufficient Space")
+
+            # 2) Flash panel: local Tahoe installer + Fusion -> warns, Cancel aborts, Continue proceeds, rescan skips warning
+            gconst.custom_model = None
+            flash_panel = gui_macos_installer_flash.macOSInstallerFlashPanel.__new__(
+                gui_macos_installer_flash.macOSInstallerFlashPanel
+            )
+            flash_panel.constants = gconst
+            flash_panel.app = mock.Mock()
+            flash_panel._set_step = mock.Mock()
+            flash_panel._show_disk_list = mock.Mock()
+            flash_panel._show_installer_list = mock.Mock()
+
+            local_tahoe = {
+                "Short Name": "Tahoe",
+                "Version": "26.7.3",
+                "Build": "25G342",
+                "Path": "/Applications/Install macOS Tahoe.app",
+                "OS": 25,
+            }
+
+            _FakeMessageDialog.next_result = wx_stub.ID_CANCEL
+            dialogs.clear()
+            with mock.patch("opencore_legacy_patcher.wx_gui.gui_macos_installer_flash.utilities.detect_fusion_drive", return_value=True):
+                flash_panel.on_select(local_tahoe)
+            self.assertEqual(len(dialogs), 1)
+            self.assertIn("Fusion Drive", dialogs[0].message)
+            flash_panel._set_step.assert_not_called()
+
+            _FakeMessageDialog.next_result = wx_stub.ID_NO
+            dialogs.clear()
+            with (
+                mock.patch("opencore_legacy_patcher.wx_gui.gui_macos_installer_flash.utilities.detect_fusion_drive", return_value=True),
+                mock.patch("opencore_legacy_patcher.wx_gui.gui_macos_installer_flash.gui_support.IndeterminateProgressPanel", return_value=mock.Mock()),
+                mock.patch("opencore_legacy_patcher.wx_gui.gui_macos_installer_flash.gui_support.wait_for_thread", side_effect=lambda t: t.join()),
+                mock.patch("opencore_legacy_patcher.wx_gui.gui_macos_installer_flash.macos_installer_handler.InstallerCreation.list_disk_to_format", return_value={}),
+            ):
+                flash_panel.on_select(local_tahoe)
+                # Rescan skips warning
+                flash_panel.on_select(local_tahoe, skip_fusion_warning=True)
+            self.assertEqual(len(dialogs), 1)
+            self.assertEqual(flash_panel._show_disk_list.call_count, 2)
 
     def test_release_workflows_deduplicate_prereleases_and_serialize_runs(self):
         for workflow_name, group_prefix in (

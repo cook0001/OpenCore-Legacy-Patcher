@@ -8,6 +8,7 @@ import plistlib
 import tempfile
 import threading
 import subprocess
+import webbrowser
 
 from pathlib import Path
 
@@ -43,7 +44,9 @@ class macOSInstallerFlashPanel(wx.Panel):
         self.flash_error = None
         self.active_step: wx.Panel = None
         self.build_ocpbp_usb: bool = False
+        self.ocpbp_requested: bool = False
         self.selected_ocpbp_layout: dict = None
+        self.selected_target_partition: str = None
         self.ocpbp_checkbox: wx.CheckBox = None
 
         self.sizer = wx.BoxSizer(wx.VERTICAL)
@@ -138,8 +141,42 @@ class macOSInstallerFlashPanel(wx.Panel):
         step.SetSizer(outer)
         self._set_step(step)
 
-    def on_select(self, installer: dict) -> None:
+    @staticmethod
+    def _installer_xnu_major(installer: dict) -> int:
+        os_major = installer.get("OS")
+        if isinstance(os_major, int) and os_major > 0:
+            return os_major
+        build = str(installer.get("Build", ""))
+        if len(build) >= 2 and build[:2].isdigit():
+            return int(build[:2])
+        return 0
+
+    def on_select(self, installer: dict, skip_fusion_warning: bool = False) -> None:
         logging.info(f"Selected installer: {installer['Short Name']} ({installer['Version']} ({installer['Build']}))")
+        if (
+            not skip_fusion_warning
+            and not self.constants.custom_model
+            and self._installer_xnu_major(installer) >= os_data.os_data.tahoe
+            and utilities.detect_fusion_drive()
+        ):
+            logging.warning(f"Fusion Drive detected on host while selecting local installer {installer['Version']} ({installer['Build']})")
+            dlg = wx.MessageDialog(
+                self.app,
+                gui_strings.INSTALLER["tahoe_fusion_msg"],
+                gui_strings.INSTALLER["tahoe_fusion_title"],
+                wx.YES_NO | wx.CANCEL | wx.ICON_WARNING,
+            )
+            dlg.SetYesNoCancelLabels("View GitHub Issue", "Continue", "Cancel")
+            try:
+                res = dlg.ShowModal()
+            finally:
+                dlg.Destroy()
+            if res == wx.ID_CANCEL:
+                return
+            if res == wx.ID_YES:
+                webbrowser.open("https://github.com/dortania/OpenCore-Legacy-Patcher/issues/1167")
+                return
+
         self._set_step(
             gui_support.IndeterminateProgressPanel(
                 self,
@@ -184,7 +221,9 @@ class macOSInstallerFlashPanel(wx.Panel):
 
         self.ocpbp_checkbox = None
         self.build_ocpbp_usb = False
+        self.ocpbp_requested = False
         self.selected_ocpbp_layout = None
+        self.selected_target_partition = None
         layouts = {}
 
         if self.available_disks:
@@ -199,7 +238,7 @@ class macOSInstallerFlashPanel(wx.Panel):
                     )
                 btn = wx.Button(scroll, label=f"{disk_key}: {dinfo['name']} - {utilities.human_fmt(dinfo['size'])}", size=(460, 32))
                 btn.SetFont(gui_support.font_factory(13, wx.FONTWEIGHT_NORMAL))
-                btn.Bind(wx.EVT_BUTTON, lambda event, d=dinfo: self.on_select_disk(d, installer))
+                btn.Bind(wx.EVT_BUTTON, lambda event, dk=disk_key, d=dinfo: self._on_pick_disk(dk, d, installer))
                 if entries == 1:
                     btn.SetDefault()
                 list_sizer.Add(btn, 0, wx.ALIGN_CENTER_HORIZONTAL | wx.BOTTOM, 8)
@@ -239,7 +278,7 @@ class macOSInstallerFlashPanel(wx.Panel):
         btn_row = wx.BoxSizer(wx.HORIZONTAL)
         rescan_btn = wx.Button(step, label=gui_strings.INSTALLER["rescan_usb"], size=(150, 30))
         rescan_btn.SetFont(gui_support.font_factory(13, wx.FONTWEIGHT_NORMAL))
-        rescan_btn.Bind(wx.EVT_BUTTON, lambda event: self.on_select(installer))
+        rescan_btn.Bind(wx.EVT_BUTTON, lambda event: self.on_select(installer, skip_fusion_warning=True))
         btn_row.Add(rescan_btn, 0, wx.RIGHT, 10)
 
         ret_btn = wx.Button(step, label=gui_strings.NAV["return_main"], size=(170, 30))
@@ -251,6 +290,105 @@ class macOSInstallerFlashPanel(wx.Panel):
         step.SetSizer(outer)
         self._set_step(step)
 
+    def _on_pick_disk(self, disk_key: str, disk: dict, installer: dict) -> None:
+        self.ocpbp_requested = bool(
+            self._is_ocpbp_ui_enabled()
+            and self.ocpbp_checkbox is not None
+            and self.ocpbp_checkbox.GetValue()
+        )
+        if disk.get("partitions"):
+            self.ocpbp_checkbox = None
+            self._show_partition_list(disk_key, disk, installer)
+            return
+        self.on_select_disk(disk, installer)
+
+    def _show_partition_list(self, disk_key: str, disk: dict, installer: dict) -> None:
+        step = wx.Panel(self)
+        outer = wx.BoxSizer(wx.VERTICAL)
+        outer.Add(
+            gui_support.PageHeader(
+                step,
+                gui_strings.INSTALLER["select_target_title"].format(disk=disk_key),
+                subtitle=f"{disk['name']} ({utilities.human_fmt(disk['size'])}) - {installer['Short Name']}",
+                back_label=gui_strings.NAV["back"],
+                on_back=lambda: self._show_disk_list(installer),
+            ),
+            0,
+            wx.EXPAND,
+        )
+
+        ocpbp_fits = False
+        if self.ocpbp_requested:
+            ocpbp_fits = macos_installer_handler.compute_ocpbp_usb_layout(
+                disk["size"], installer["Path"]
+            )["fits"]
+
+        erase_label = (
+            gui_strings.INSTALLER["erase_disk_ocpbp_btn"]
+            if ocpbp_fits
+            else gui_strings.INSTALLER["erase_disk_btn"]
+        ).format(disk=disk_key, size=utilities.human_fmt(disk["size"]))
+
+        erase_btn = wx.Button(step, label=erase_label, size=(480, 34))
+        erase_btn.SetFont(gui_support.font_factory(13, wx.FONTWEIGHT_BOLD))
+        erase_btn.SetDefault()
+        erase_btn.Bind(wx.EVT_BUTTON, lambda event: self.on_select_disk(disk, installer, target_partition=None))
+        outer.Add(erase_btn, 0, wx.ALIGN_CENTER_HORIZONTAL | wx.TOP | wx.BOTTOM, 12)
+
+        part_heading = wx.StaticText(step, label=gui_strings.INSTALLER["or_select_partition"])
+        part_heading.SetFont(gui_support.font_factory(12, wx.FONTWEIGHT_NORMAL))
+        part_heading.SetForegroundColour(wx.Colour(128, 128, 128))
+        outer.Add(part_heading, 0, wx.ALIGN_CENTER_HORIZONTAL | wx.BOTTOM, 6)
+
+        scroll = wx.ScrolledWindow(step, style=wx.VSCROLL)
+        scroll.SetScrollRate(0, 16)
+        list_sizer = wx.BoxSizer(wx.VERTICAL)
+
+        min_part_bytes = macos_installer_handler.compute_min_partition_bytes(installer["Path"])
+        logging.info(f"Eligible GPT partitions on {disk_key} (min required: {utilities.human_fmt(min_part_bytes)}):")
+        for part_key, pinfo in disk["partitions"].items():
+            fs_label = pinfo.get("fs") or pinfo.get("type", "")
+            fits_part = pinfo["size"] >= min_part_bytes
+            logging.info(f" - {part_key}: {pinfo['name']} ({fs_label}) - {utilities.human_fmt(pinfo['size'])}")
+            if fits_part:
+                label = f"{part_key}: {pinfo['name']} ({fs_label}) - {utilities.human_fmt(pinfo['size'])}"
+            else:
+                label = (
+                    f"{part_key}: {pinfo['name']} - {utilities.human_fmt(pinfo['size'])} "
+                    f"(Needs {utilities.human_fmt(min_part_bytes)})"
+                )
+            btn = wx.Button(scroll, label=label, size=(480, 32))
+            btn.SetFont(gui_support.font_factory(13, wx.FONTWEIGHT_NORMAL))
+            if fits_part:
+                btn.Bind(wx.EVT_BUTTON, lambda event, p=pinfo: self.on_select_disk(disk, installer, target_partition=p))
+            else:
+                btn.Disable()
+            list_sizer.Add(btn, 0, wx.ALIGN_CENTER_HORIZONTAL | wx.BOTTOM, 8)
+
+        scroll.SetSizer(list_sizer)
+        scroll.FitInside()
+        outer.Add(scroll, 1, wx.EXPAND | wx.LEFT | wx.RIGHT | wx.BOTTOM, 12)
+
+        if disk.get("has_efi") is False:
+            efi_note = wx.StaticText(step, label=gui_strings.INSTALLER["no_efi_note"], style=wx.ALIGN_CENTER_HORIZONTAL)
+            efi_note.SetFont(gui_support.font_factory(11, wx.FONTWEIGHT_NORMAL))
+            efi_note.SetForegroundColour(wx.Colour(128, 128, 128))
+            outer.Add(efi_note, 0, wx.ALIGN_CENTER_HORIZONTAL | wx.LEFT | wx.RIGHT | wx.BOTTOM, 6)
+
+        if self.ocpbp_requested:
+            ocpbp_note = wx.StaticText(step, label=gui_strings.INSTALLER["partition_ocpbp_note"], style=wx.ALIGN_CENTER_HORIZONTAL)
+            ocpbp_note.SetFont(gui_support.font_factory(11, wx.FONTWEIGHT_NORMAL))
+            ocpbp_note.SetForegroundColour(wx.Colour(128, 128, 128))
+            outer.Add(ocpbp_note, 0, wx.ALIGN_CENTER_HORIZONTAL | wx.LEFT | wx.RIGHT | wx.BOTTOM, 8)
+
+        ret_btn = wx.Button(step, label=gui_strings.NAV["return_main"], size=(170, 30))
+        ret_btn.SetFont(gui_support.font_factory(13, wx.FONTWEIGHT_NORMAL))
+        ret_btn.Bind(wx.EVT_BUTTON, lambda event: self.app.go_home())
+        outer.Add(ret_btn, 0, wx.ALIGN_CENTER_HORIZONTAL | wx.BOTTOM, 16)
+
+        step.SetSizer(outer)
+        self._set_step(step)
+
     @staticmethod
     def _read_disk_mb(root_disk: str, fallback: float = 0.0) -> float:
         try:
@@ -258,12 +396,20 @@ class macOSInstallerFlashPanel(wx.Panel):
         except Exception:
             return fallback
 
-    def on_select_disk(self, disk: dict, installer: dict) -> None:
-        ocpbp_requested = bool(
-            self._is_ocpbp_ui_enabled()
-            and self.ocpbp_checkbox is not None
-            and self.ocpbp_checkbox.GetValue()
-        )
+    def on_select_disk(self, disk: dict, installer: dict, target_partition: dict = None) -> None:
+        target_partition_node = target_partition["identifier"] if target_partition else None
+
+        if target_partition is not None:
+            ocpbp_requested = False
+        else:
+            ocpbp_requested = bool(
+                self._is_ocpbp_ui_enabled()
+                and (
+                    self.ocpbp_checkbox.GetValue()
+                    if self.ocpbp_checkbox is not None
+                    else getattr(self, "ocpbp_requested", False)
+                )
+            )
         layout = None
         use_ocpbp = False
         if ocpbp_requested:
@@ -297,8 +443,18 @@ class macOSInstallerFlashPanel(wx.Panel):
 
         self.build_ocpbp_usb = use_ocpbp
         self.selected_ocpbp_layout = layout if use_ocpbp else None
+        self.selected_target_partition = target_partition_node
 
-        if use_ocpbp:
+        if target_partition is not None:
+            part_label = target_partition.get("partition") or target_partition_node
+            part_name = target_partition.get("name", "Untitled")
+            part_size = utilities.human_fmt(target_partition["size"])
+            confirm_msg = (
+                f"Are you sure you want to erase partition '{part_label}' ({part_name}, {part_size}) on '{disk['name']}'?\n"
+                "All data on this partition will be lost, this cannot be undone.\n\n"
+                f"Other partitions on '{disk['name']}' (including EFI) will remain untouched."
+            )
+        elif use_ocpbp:
             confirm_msg = (
                 f"Are you sure you want to erase '{disk['name']}'?\nAll data will be lost, this cannot be undone.\n\n"
                 f"Layout: EFI + OCLP-Installer ({layout['installer_size_arg']}) + OCPBP offline Recovery volume."
@@ -314,7 +470,10 @@ class macOSInstallerFlashPanel(wx.Panel):
         if answer != wx.YES:
             return
 
-        logging.info(f"Selected disk: {disk['name']}")
+        if target_partition_node:
+            logging.info(f"Selected partition: {target_partition_node} on {disk['name']}")
+        else:
+            logging.info(f"Selected disk: {disk['name']}")
 
         step = wx.Panel(self)
         outer = wx.BoxSizer(wx.VERTICAL)
@@ -345,7 +504,7 @@ class macOSInstallerFlashPanel(wx.Panel):
         self.app.set_busy(True, "creating macOS installer")
         utilities.disable_sleep_while_running()
         try:
-            if self._prepare_resources(installer["Path"], disk["identifier"]) is False:
+            if self._prepare_resources(installer["Path"], disk["identifier"], target_partition=target_partition_node) is False:
                 logging.error("Failed to prepare resources, cannot continue.")
                 wx.MessageBox("Failed to prepare resources, cannot continue.", "Error", wx.OK | wx.ICON_ERROR)
                 self.app.go_home()
@@ -357,13 +516,14 @@ class macOSInstallerFlashPanel(wx.Panel):
             estimated_installer_size = 16000
             progress_bar.SetRange(estimated_installer_size)
 
-            root_disk = disk["identifier"][5:]
+            root_disk = disk["identifier"].removeprefix("/dev/")
+            installer_part = target_partition_node or (disk["identifier"] + "s2")
             initial_bytes_written = self._read_disk_mb(root_disk)
             self.result = False
             self.flash_error = None
 
             def _flash():
-                logging.info(f"Flashing {installer['Path']} to {root_disk}")
+                logging.info(f"Flashing {installer['Path']} to {installer_part}")
                 self.result = self._flash_installer()
 
             thread = threading.Thread(target=_flash)
@@ -395,7 +555,10 @@ class macOSInstallerFlashPanel(wx.Panel):
                 "failed": [],
             }
 
-            asset_thread = threading.Thread(target=self._install_installer_pkg, args=(disk["identifier"], root_disk, asset_state))
+            asset_thread = threading.Thread(
+                target=self._install_installer_pkg,
+                args=(disk["identifier"], root_disk, asset_state, installer_part),
+            )
             asset_thread.start()
 
             pulsing = False
@@ -452,7 +615,7 @@ class macOSInstallerFlashPanel(wx.Panel):
             progress_bar_animation = gui_support.GaugePulseCallback(self.constants, progress_bar)
             progress_bar_animation.start_pulse()
 
-            error_message = self._validate_installer_pkg(disk["identifier"])
+            error_message = self._validate_installer_pkg(disk["identifier"], installer_partition=installer_part)
             progress_bar_animation.stop_pulse()
 
             if error_message != "":
@@ -501,9 +664,16 @@ class macOSInstallerFlashPanel(wx.Panel):
         else:
             self.app.go_home()
 
-    def _prepare_resources(self, installer_path: str, disk: str) -> bool:
+    def _prepare_resources(self, installer_path: str, disk: str, target_partition: str = None) -> bool:
         def _prep():
-            if self.build_ocpbp_usb:
+            if target_partition:
+                self.prepare_result = macos_installer_handler.InstallerCreation().generate_installer_creation_script(
+                    self.constants.payload_path,
+                    installer_path,
+                    disk,
+                    target_partition=target_partition,
+                )
+            elif self.build_ocpbp_usb:
                 size_arg = (self.selected_ocpbp_layout or {}).get("installer_size_arg")
                 self.prepare_result = macos_installer_handler.InstallerCreation().generate_installer_creation_script(
                     self.constants.payload_path,
@@ -627,9 +797,9 @@ class macOSInstallerFlashPanel(wx.Panel):
         if copy_res.returncode != 0:
             asset_state["failed"].append(("AutoPkg-Assets.pkg", "Failed to copy package onto USB installer"))
 
-    def _install_installer_pkg(self, disk: str, root_disk: str, asset_state: dict) -> None:
+    def _install_installer_pkg(self, disk: str, root_disk: str, asset_state: dict, installer_partition: str = None) -> None:
         logging.info("Installing Root Patcher assets to drive")
-        installer_part = disk + "s2"
+        installer_part = installer_partition or (disk + "s2")
         ocpbp_part = disk + "s3"
 
         try:
@@ -809,14 +979,20 @@ class macOSInstallerFlashPanel(wx.Panel):
         if not metallib_pkg_path.exists():
             asset_state["failed"].append(("MetallibSupportPkg.pkg", "Downloaded package missing"))
 
-    def _validate_installer_pkg(self, disk: str) -> str:
+    def _validate_installer_pkg(self, disk: str, installer_partition: str = None) -> str:
         logging.info("Validating installer pkg")
         error_message = ""
+        target_part = installer_partition or (disk + "s2")
 
         def _integrity_check():
             nonlocal error_message
+            mount_point = utilities.grab_mount_point_from_disk(target_part)
+            if not mount_point:
+                logging.error(f"Failed to resolve mount point for {target_part}")
+                error_message = f"Failed to resolve mount point for {target_part}"
+                return
             dmg_path = None
-            for folder in Path(utilities.grab_mount_point_from_disk(disk + "s2")).glob("*.app"):
+            for folder in Path(mount_point).glob("*.app"):
                 if folder.is_dir():
                     dmg_path = folder / "Contents" / "SharedSupport" / "SharedSupport.dmg"
                     break

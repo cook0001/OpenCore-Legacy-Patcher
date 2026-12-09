@@ -137,6 +137,8 @@ class PCIDevice:
     name:                Optional[str]  = None  # Name of IORegistryEntry
     model:               Optional[str]  = None  # model property
     acpi_path:           Optional[str]  = None  # ACPI Device Path
+    acpi_parent_path:    Optional[str]  = None  # Nearest ancestor ACPI Device Path (when acpi_path is missing)
+    acpi_missing_hops:   Optional[list[tuple[int, int]]] = None  # Relative (dev, func) hops below acpi_parent_path
     pci_path:            Optional[str]  = None  # PCI Device Path
     disable_metal:       Optional[bool] = False # 'disable-metal' property
     force_compatible:    Optional[bool] = False # 'force-compat' property
@@ -208,30 +210,67 @@ class PCIDevice:
     def populate_pci_path(self, original_entry: ioreg.io_registry_entry_t):
         # Based off gfxutil logic, seems to work.
         paths = []
+        missing_hops = []
+        parent_acpi = None
+        need_parent_acpi = self.acpi_path is None
         entry = original_entry
         while entry:
             if ioreg.IOObjectConformsTo(entry, "IOPCIDevice".encode()):
                 # Virtual PCI devices provide a botched IOService path (us.electronic.kext.vusb)
                 # We only care about physical devices, so skip them
                 try:
-                    location = [hex(int(i, 16)) for i in ioreg.io_name_t_to_str(ioreg.IORegistryEntryGetLocationInPlane(entry, "IOService".encode(), None)[1]).split(",") + ["0"]]
-                    paths.append(f"Pci({location[0]},{location[1]})")
+                    raw_loc = ioreg.io_name_t_to_str(ioreg.IORegistryEntryGetLocationInPlane(entry, "IOService".encode(), None)[1]).split(",") + ["0"]
+                    dev_int = int(raw_loc[0], 16)
+                    func_int = int(raw_loc[1], 16)
+                    paths.append(f"Pci({hex(dev_int)},{hex(func_int)})")
                 except ValueError:
                     break
+                if need_parent_acpi:
+                    if entry == original_entry:
+                        missing_hops.append((dev_int, func_int))
+                    else:
+                        anc_acpi = ioreg.corefoundation_to_native(
+                            ioreg.IORegistryEntryCreateCFProperty(entry, "acpi-path", ioreg.kCFAllocatorDefault, ioreg.kNilOptions)
+                        )
+                        if isinstance(anc_acpi, bytes):
+                            anc_acpi = anc_acpi.strip(b"\0").decode(errors="ignore")
+                        if anc_acpi:
+                            parent_acpi = anc_acpi
+                            need_parent_acpi = False
+                        else:
+                            missing_hops.append((dev_int, func_int))
             elif ioreg.IOObjectConformsTo(entry, "IOACPIPlatformDevice".encode()):
                 paths.append(f"PciRoot({hex(int(ioreg.corefoundation_to_native(ioreg.IORegistryEntryCreateCFProperty(entry, '_UID', ioreg.kCFAllocatorDefault, ioreg.kNilOptions)) or 0))})")  # type: ignore
+                if need_parent_acpi:
+                    anc_acpi = ioreg.corefoundation_to_native(
+                        ioreg.IORegistryEntryCreateCFProperty(entry, "acpi-path", ioreg.kCFAllocatorDefault, ioreg.kNilOptions)
+                    )
+                    if not anc_acpi:
+                        anc_acpi = ioreg.corefoundation_to_native(
+                            ioreg.IORegistryEntryCopyPath(entry, "IOACPIPlane".encode())
+                        )
+                    if isinstance(anc_acpi, bytes):
+                        anc_acpi = anc_acpi.strip(b"\0").decode(errors="ignore")
+                    if anc_acpi:
+                        parent_acpi = anc_acpi
+                        need_parent_acpi = False
                 break
             elif ioreg.IOObjectConformsTo(entry, "IOPCIBridge".encode()):
                 pass
             else:
                 # There's something in between that's not PCI! Abort
                 paths = []
+                missing_hops = []
+                parent_acpi = None
                 break
             parent = ioreg.IORegistryEntryGetParentEntry(entry, "IOService".encode(), None)[1]
             if entry != original_entry:
                 ioreg.IOObjectRelease(entry)
             entry = parent
         self.pci_path = "/".join(reversed(paths))
+        if parent_acpi and missing_hops:
+            self.acpi_parent_path = parent_acpi
+            self.acpi_missing_hops = list(reversed(missing_hops))
 
 
 @dataclass

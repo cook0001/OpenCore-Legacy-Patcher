@@ -160,13 +160,17 @@ def _is_companion_entry(family: str, section: str, key: str, entry: dict) -> boo
         if "lookalike" in entry:
             return bool(entry["lookalike"])
         inner = entry.get("entry")
-        if isinstance(inner, dict):
-            inner_sec = "repos" if "/" in key and "." not in key.split("/", 1)[0] else "sites"
-            return _is_companion_entry(family, inner_sec, key, inner)
-        return False
+        target = inner if isinstance(inner, dict) else entry
+        inner_sec = "repos" if "/" in key and "." not in key.split("/", 1)[0] else "sites"
+        return _is_companion_entry(family, inner_sec, key, target)
     if family == "upstream":
         return bool(entry.get("fork"))
     return False
+
+
+def _is_upstream_resolved(entry: dict) -> bool:
+    """Return True when upstream has marked a tracker entry resolved (✅) during its drop cooldown."""
+    return str(entry.get("status") or "").strip().startswith("✅")
 
 
 def _has_matching_table_row(body: str, owner_prefix: str, domain_suffix: str) -> bool:
@@ -317,7 +321,9 @@ def extract_matches(
                     display = str(val.get("name") or key).strip()
                     if not (_repo_matches(key, owner_prefix) or _repo_matches(display, owner_prefix)):
                         continue
-                    if has_seen and key not in seen_repos and not str(val.get("status") or "").startswith("🔴"):
+                    if _is_upstream_resolved(val) or (
+                        has_seen and key not in seen_repos and not str(val.get("status") or "").startswith("🔴")
+                    ):
                         handled[display] = val
                     else:
                         repos[display] = val
@@ -328,7 +334,9 @@ def extract_matches(
                     display = str(val.get("name") or key).strip()
                     if not (_host_matches(key, domain_suffix) or _host_matches(display, domain_suffix)):
                         continue
-                    if has_seen and key not in seen_sites and not str(val.get("status") or "").startswith("🔴"):
+                    if _is_upstream_resolved(val) or (
+                        has_seen and key not in seen_sites and not str(val.get("status") or "").startswith("🔴")
+                    ):
                         handled[display] = val
                     else:
                         sites[display] = val
@@ -372,20 +380,28 @@ def extract_matches(
             continue
         if in_details or not stripped.startswith("|") or stripped.startswith("|---"):
             continue
+        cells = [cell.strip() for cell in stripped.strip("|").split("|")]
+        row_status = cells[1] if len(cells) >= 2 else ""
         if owner_needle in low:
             repo_m = re.search(rf"`({re.escape(owner_prefix)}/[A-Za-z0-9._-]+)`", stripped, re.IGNORECASE)
             key = repo_m.group(1) if repo_m else f"{owner_prefix}/unknown"
-            repos[key] = {"status": "listed (markdown fallback)", "reasons": stripped}
+            if row_status.startswith("✅"):
+                handled[key] = {"status": row_status}
+            else:
+                repos[key] = {"status": "listed (markdown fallback)", "reasons": stripped}
         elif domain_needle in low:
             site_m = re.search(rf"`([A-Za-z0-9.-]*{re.escape(domain_suffix)}(?:/[^`]*)?)`", stripped, re.IGNORECASE)
             key = site_m.group(1) if site_m else domain_suffix
-            sites[key] = {"status": "listed (markdown fallback)", "title": stripped, "downloads": ""}
+            if row_status.startswith("✅"):
+                handled[key] = {"status": row_status}
+            else:
+                sites[key] = {"status": "listed (markdown fallback)", "title": stripped, "downloads": ""}
 
     return {
         "source": "markdown_fallback",
         "repos": dict(sorted(repos.items())),
         "sites": dict(sorted(sites.items())),
-        "handled": {},
+        "handled": dict(sorted(handled.items())),
     }
 
 
@@ -715,6 +731,19 @@ def _run_summary(run: dict, matched_via: str, comment_url: str = "") -> dict:
     }
 
 
+def _is_executed_run(run: dict) -> bool:
+    """Return False for completed workflow runs that did not execute (e.g. skipped issue_comment triggers)."""
+    return str(run.get("conclusion") or "").lower() not in {"skipped", "cancelled", "neutral"}
+
+
+def _is_tracker_watch_run(run: dict) -> bool:
+    """Return True for watch/tracker workflow runs (excluding PR-only scanners and cleanup jobs)."""
+    if str(run.get("event") or "").lower() in {"pull_request", "pull_request_target"}:
+        return False
+    ident = f"{run.get('name', '')} {run.get('path', '')}"
+    return bool(TRACKER_NAME_RE.search(ident) and not WORKFLOW_EXCLUDE_RE.search(ident))
+
+
 def discover_latest_upstream_run(
     issues: list[dict],
     matches: dict,
@@ -725,12 +754,21 @@ def discover_latest_upstream_run(
 ) -> dict:
     """Correlate the upstream Actions run via bot comment timestamps or active watch workflows."""
     matched_nums = {i.get("number") for i in (matches.get("matched_issues") or []) if i.get("number")}
-    ordered_issues = [i for i in issues if i.get("number") in matched_nums] or list(issues)
+    handled_nums = {
+        e.get("upstream_issue")
+        for e in (matches.get("handled") or {}).values()
+        if isinstance(e, dict) and e.get("upstream_issue")
+    }
+    ordered_issues = (
+        [i for i in issues if i.get("number") in matched_nums]
+        or [i for i in issues if i.get("number") in handled_nums]
+        or list(issues)
+    )
 
     owner_low = owner_prefix.lower()
     domain_low = domain_suffix.lower()
 
-    comment_candidates: list[tuple[datetime.datetime, dict]] = []
+    event_candidates: list[tuple[datetime.datetime, str, str, datetime.datetime | None]] = []
     for issue in ordered_issues:
         try:
             comments = _recent_issue_comments(issue, token, upstream_repo)
@@ -744,20 +782,30 @@ def discover_latest_upstream_run(
                 or str((c.get("user") or {}).get("login") or "").endswith("[bot]")
             )
         ]
-        if not bot_comments:
-            continue
+        comment_ts = None
+        comment_url = ""
+        if bot_comments:
+            targeted = [
+                c for c in bot_comments
+                if owner_low in str(c.get("body") or "").lower() or domain_low in str(c.get("body") or "").lower()
+            ]
+            chosen = (targeted or bot_comments)[-1]
+            comment_ts = _parse_iso_ts(chosen.get("created_at") or "")
+            comment_url = chosen.get("html_url") or ""
 
-        targeted = [
-            c for c in bot_comments
-            if owner_low in str(c.get("body") or "").lower() or domain_low in str(c.get("body") or "").lower()
-        ]
-        chosen = (targeted or bot_comments)[-1]
-        ts = _parse_iso_ts(chosen.get("created_at") or "")
-        if ts:
-            comment_candidates.append((ts, chosen))
+        updated_ts = _parse_iso_ts(issue.get("updated_at") or "")
+        newer_update = bool(
+            updated_ts and (comment_ts is None or updated_ts > comment_ts + datetime.timedelta(seconds=60))
+        )
+        if newer_update and updated_ts is not None:
+            event_candidates.append((updated_ts, "issue_update_window", "", comment_ts))
+        # For cleared/handled-only issues whose body was updated after the original flagging bot comment,
+        # skip falling back to that stale comment window so workflow_discovery picks the clearing run.
+        if comment_ts and (matched_nums or not newer_update):
+            event_candidates.append((comment_ts, "bot_comment_window", comment_url, None))
 
-    comment_candidates.sort(key=lambda item: item[0], reverse=True)
-    for ts, chosen in comment_candidates:
+    event_candidates.sort(key=lambda item: item[0], reverse=True)
+    for ts, matched_via, comment_url, after_ts in event_candidates:
         win_start = _fmt_iso_ts(ts - datetime.timedelta(hours=3))
         win_end = _fmt_iso_ts(ts + datetime.timedelta(minutes=10))
         created_q = urllib.parse.quote(f"{win_start}..{win_end}", safe="")
@@ -771,18 +819,36 @@ def discover_latest_upstream_run(
             runs_resp = {}
 
         candidates = []
+        prior_watch_candidates = []
         for run in runs_resp.get("workflow_runs") or []:
+            if not _is_executed_run(run):
+                continue
             r_start = _parse_iso_ts(run.get("created_at") or "")
             r_end = _parse_iso_ts(run.get("updated_at") or "")
             if not r_start or not r_end:
                 continue
+            ident = f"{run.get('name', '')} {run.get('path', '')}"
+            is_preferred = bool(WORKFLOW_PREFER_RE.search(ident) and not WORKFLOW_EXCLUDE_RE.search(ident))
+            is_watch = _is_tracker_watch_run(run)
             if r_start <= ts <= r_end + datetime.timedelta(seconds=120):
+                if matched_via == "issue_update_window" and not is_watch:
+                    continue
                 diff = abs((r_end - ts).total_seconds())
-                prefer = 0 if WORKFLOW_PREFER_RE.search(f"{run.get('name', '')} {run.get('path', '')}") else 1
+                prefer = 0 if is_preferred else 1
                 candidates.append((diff, prefer, run))
+            elif (
+                matched_via == "issue_update_window"
+                and is_watch
+                and r_end <= ts + datetime.timedelta(seconds=120)
+                and (after_ts is None or r_end > after_ts)
+            ):
+                prior_watch_candidates.append((r_end, run))
         if candidates:
             candidates.sort(key=lambda item: (item[0], item[1]))
-            return _run_summary(candidates[0][2], "bot_comment_window", chosen.get("html_url") or "")
+            return _run_summary(candidates[0][2], matched_via, comment_url)
+        if prior_watch_candidates:
+            prior_watch_candidates.sort(key=lambda item: item[0], reverse=True)
+            return _run_summary(prior_watch_candidates[0][1], matched_via, comment_url)
 
     try:
         wf_resp = gh_request("GET", f"/repos/{upstream_repo}/actions/workflows?per_page=100", token) or {}
@@ -792,6 +858,9 @@ def discover_latest_upstream_run(
     latest_run = None
     latest_wf = None
     latest_ts = None
+    fallback_run = None
+    fallback_wf = None
+    fallback_ts = None
     for wf in wf_resp.get("workflows") or []:
         if wf.get("state") != "active":
             continue
@@ -801,23 +870,32 @@ def discover_latest_upstream_run(
         try:
             wf_runs = gh_request(
                 "GET",
-                f"/repos/{upstream_repo}/actions/workflows/{wf['id']}/runs?status=completed&per_page=3",
+                f"/repos/{upstream_repo}/actions/workflows/{wf['id']}/runs?status=completed&per_page=50",
                 token,
             ) or {}
         except (urllib.error.URLError, urllib.error.HTTPError, ValueError):
             continue
         for run in wf_runs.get("workflow_runs") or []:
             r_end = _parse_iso_ts(run.get("updated_at") or "")
-            if r_end and (latest_ts is None or r_end > latest_ts):
-                latest_ts = r_end
-                latest_run = run
-                latest_wf = wf
+            if not r_end:
+                continue
+            if _is_executed_run(run):
+                if latest_ts is None or r_end > latest_ts:
+                    latest_ts = r_end
+                    latest_run = run
+                    latest_wf = wf
+            elif fallback_ts is None or r_end > fallback_ts:
+                fallback_ts = r_end
+                fallback_run = run
+                fallback_wf = wf
 
-    if latest_run:
+    chosen_run = latest_run or fallback_run
+    chosen_wf = latest_wf if latest_run else fallback_wf
+    if chosen_run:
         enriched = {
-            **latest_run,
-            "name": latest_run.get("name") or (latest_wf or {}).get("name") or "",
-            "path": latest_run.get("path") or (latest_wf or {}).get("path") or "",
+            **chosen_run,
+            "name": chosen_run.get("name") or (chosen_wf or {}).get("name") or "",
+            "path": chosen_run.get("path") or (chosen_wf or {}).get("path") or "",
         }
         return _run_summary(enriched, "workflow_discovery")
     return {}
@@ -1282,15 +1360,17 @@ def sync_issue(
             return {"action": "reopen", "digest": digest, "issue_number": issue_number, "body": body, "comment": ""}
         return {"action": "noop", "digest": digest, "issue_number": issue_number, "body": "", "comment": ""}
 
-    action = "update" if has_active else "cleared"
+    already_cleared = not has_active and "**Status:** Cleared (no longer listed)" in (existing.get("body") or "")
+    action = "update" if has_active else ("refresh_cleared" if already_cleared else "cleared")
     body = render_issue_body(matches, run_info, digest, checked_at)
-    comment = render_change_comment(action, matches, run_info, prev_digest, digest)
+    comment = "" if already_cleared else render_change_comment(action, matches, run_info, prev_digest, digest)
     if not dry_run:
         patch_payload = {"body": body}
         if has_active and existing.get("state") == "closed":
             patch_payload["state"] = "open"
         gh_request("PATCH", f"/repos/{target_repo}/issues/{issue_number}", token, patch_payload)
-        gh_request("POST", f"/repos/{target_repo}/issues/{issue_number}/comments", token, {"body": comment})
+        if comment:
+            gh_request("POST", f"/repos/{target_repo}/issues/{issue_number}/comments", token, {"body": comment})
     return {"action": action, "digest": digest, "issue_number": issue_number, "body": body, "comment": comment}
 
 
