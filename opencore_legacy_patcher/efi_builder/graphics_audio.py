@@ -8,7 +8,7 @@ import binascii
 
 from pathlib import Path
 
-from . import support
+from . import support, acpi_builder
 
 from .. import constants
 
@@ -30,6 +30,21 @@ class BuildGraphicsAudio:
 
     Invoke from build.py
     """
+
+    # WhateverGreen only merges CAIL,* into personalities that define cail_properties
+    # in AMDRadeonX4000.kext/Info.plist (e.g. AMDVerde, where 0 defaults overwrite
+    # IOPCIDevice). AMDPitcairn and AMDTahiti omit cail_properties, so MCIL_GetRegistrykey
+    # reads direct CAIL_* keys from IOPCIDevice instead.
+    _LEGACY_GCN_POWER_GATE_PROPERTIES: dict[str, int] = {
+        "CAIL,CAIL_DisableDrmdmaPowerGating": 1,
+        "CAIL,CAIL_DisableGfxCGPowerGating": 1,
+        "CAIL,CAIL_DisableUVDPowerGating": 1,
+        "CAIL,CAIL_DisableVCEPowerGating": 1,
+        "CAIL_DisableDrmdmaPowerGating": 1,
+        "CAIL_DisableGfxCGPowerGating": 1,
+        "CAIL_DisableUVDPowerGating": 1,
+        "CAIL_DisableVCEPowerGating": 1,
+    }
 
     def __init__(self, model: str, global_constants: constants.Constants, config: dict) -> None:
         self.model: str = model
@@ -66,6 +81,49 @@ class BuildGraphicsAudio:
         return bool(missing)
 
 
+    def _generate_macpro_gpu_bridge_ssdt(self) -> set[str]:
+        """
+        Build SSDT-GPU-BRIDGE.aml for Mac Pro GPUs behind internal PCIe bridges
+        that lack native DSDT ACPI nodes, enabling per-device DeviceProperties.
+        """
+        if self.model not in model_array.MacPro or self.constants.custom_model:
+            return set()
+
+        bridge_specs = []
+        bridged_pci_paths: set[str] = set()
+        for device in self.computer.gpus:
+            if not device.pci_path:
+                continue
+            spec = acpi_builder.resolve_gpu_bridge_spec(self.model, device)
+            if spec is not None:
+                bridge_specs.append(spec)
+                bridged_pci_paths.add(device.pci_path)
+
+        if not bridge_specs:
+            return set()
+
+        ssdt_bytes = acpi_builder.build_gpu_bridge_ssdt(bridge_specs)
+        self.constants.acpi_path.mkdir(parents=True, exist_ok=True)
+        ssdt_out = self.constants.acpi_path / acpi_builder.GPU_BRIDGE_SSDT_FILENAME
+        ssdt_out.write_bytes(ssdt_bytes)
+
+        existing = support.BuildSupport(self.model, self.constants, self.config).get_item_by_kv(
+            self.config["ACPI"]["Add"], "Path", acpi_builder.GPU_BRIDGE_SSDT_FILENAME
+        )
+        if existing is not None:
+            existing["Enabled"] = True
+        else:
+            self.config["ACPI"]["Add"].append(
+                {
+                    "Comment": "Expose PCIe-bridged Mac Pro GPU(s) for DeviceProperty injection",
+                    "Enabled": True,
+                    "Path": acpi_builder.GPU_BRIDGE_SSDT_FILENAME,
+                }
+            )
+        logging.info(f"- Generated {acpi_builder.GPU_BRIDGE_SSDT_FILENAME} for {len(bridged_pci_paths)} bridged GPU(s)")
+        return bridged_pci_paths
+
+
     def _graphics_handling(self) -> None:
         """
         Graphics Handling
@@ -77,6 +135,8 @@ class BuildGraphicsAudio:
             if not support.BuildSupport(self.model, self.constants, self.config).get_kext_by_bundle_path("WhateverGreen.kext")["Enabled"] is True:
                 support.BuildSupport(self.model, self.constants, self.config).enable_kext("WhateverGreen.kext", self.constants.whatevergreen_version, self.constants.whatevergreen_path)
 
+        bridged_gpu_pci_paths = self._generate_macpro_gpu_bridge_ssdt()
+
         # Mac Pro handling
         if self.model in model_array.MacPro:
             if not self.constants.custom_model:
@@ -84,7 +144,8 @@ class BuildGraphicsAudio:
                     logging.info(f"- Found dGPU ({i + 1}): {utilities.friendly_hex(device.vendor_id)}:{utilities.friendly_hex(device.device_id)}")
                     self.config["#Revision"][f"Hardware-MacPro-dGPU-{i + 1}"] = f"{utilities.friendly_hex(device.vendor_id)}:{utilities.friendly_hex(device.device_id)}"
 
-                    if device.pci_path and device.acpi_path:
+                    has_acpi = bool(device.acpi_path) or (device.pci_path in bridged_gpu_pci_paths)
+                    if device.pci_path and has_acpi:
                         logging.info(f"- Found dGPU ({i + 1}) at {device.pci_path}")
                         if isinstance(device, device_probe.AMD):
                             logging.info("- Adding Mac Pro, Xserve DRM patches")
@@ -134,7 +195,8 @@ class BuildGraphicsAudio:
                         (self.constants.force_nv_web is True and device.arch in [device_probe.NVIDIA.Archs.Tesla, device_probe.NVIDIA.Archs.Kepler])
                     ):
                         logging.info(f"- Enabling Web Driver Patches for GPU ({i + 1}): {utilities.friendly_hex(device.vendor_id)}:{utilities.friendly_hex(device.device_id)}")
-                        if device.pci_path and device.acpi_path:
+                        has_acpi = bool(device.acpi_path) or (device.pci_path in bridged_gpu_pci_paths)
+                        if device.pci_path and has_acpi:
                             if device.pci_path in self.config["DeviceProperties"]["Add"]:
                                 self.config["DeviceProperties"]["Add"][device.pci_path].update({"disable-metal": 1, "force-compat": 1})
                             else:
@@ -281,37 +343,25 @@ class BuildGraphicsAudio:
             }
         elif self.model in ["iMac9,1", "iMac10,1"]:
             support.BuildSupport(self.model, self.constants, self.config).enable_kext("AAAMouSSE.kext", self.constants.mousse_version, self.constants.mousse_path)
-        if self.computer and self.computer.dgpu:
-            if self.computer.dgpu.arch == device_probe.AMD.Archs.Legacy_GCN_7000:
-                logging.info("- Adding Legacy GCN Power Gate Patches")
-                self.config["DeviceProperties"]["Add"][backlight_path].update({
-                    "CAIL,CAIL_DisableDrmdmaPowerGating": 1,
-                    "CAIL,CAIL_DisableGfxCGPowerGating": 1,
-                    "CAIL,CAIL_DisableUVDPowerGating": 1,
-                    "CAIL,CAIL_DisableVCEPowerGating": 1,
-                })
-        if self.constants.imac_model == "GCN":
+        local_legacy_gcn = (
+            not self.constants.custom_model
+            and not self.constants.imac_model
+            and self.computer
+            and self.computer.dgpu
+            and self.computer.dgpu.arch == device_probe.AMD.Archs.Legacy_GCN_7000
+        )
+        if local_legacy_gcn or self.constants.imac_model == "GCN":
             logging.info("- Adding Legacy GCN Power Gate Patches")
-            self.config["DeviceProperties"]["Add"][backlight_path].update({
-                "CAIL,CAIL_DisableDrmdmaPowerGating": 1,
-                "CAIL,CAIL_DisableGfxCGPowerGating": 1,
-                "CAIL,CAIL_DisableUVDPowerGating": 1,
-                "CAIL,CAIL_DisableVCEPowerGating": 1,
-            })
-            if self.model == "iMac11,2":
-                self.config["DeviceProperties"]["Add"]["PciRoot(0x0)/Pci(0x3,0x0)/Pci(0x0,0x0)"].update({
-                    "CAIL,CAIL_DisableDrmdmaPowerGating": 1,
-                    "CAIL,CAIL_DisableGfxCGPowerGating": 1,
-                    "CAIL,CAIL_DisableUVDPowerGating": 1,
-                    "CAIL,CAIL_DisableVCEPowerGating": 1,
-                })
+            self.config["DeviceProperties"]["Add"][backlight_path].update(self._LEGACY_GCN_POWER_GATE_PROPERTIES)
+            if self.constants.custom_model and self.model == "iMac11,2":
+                self.config["DeviceProperties"]["Add"]["PciRoot(0x0)/Pci(0x3,0x0)/Pci(0x0,0x0)"].update(self._LEGACY_GCN_POWER_GATE_PROPERTIES)
         elif self.constants.imac_model == "Lexa":
             logging.info("- Adding Lexa Spoofing Patches")
             self.config["DeviceProperties"]["Add"][backlight_path].update({
                 "model": "AMD Radeon Pro WX 3200",
                 "device-id": binascii.unhexlify("FF67"),
             })
-            if self.model == "iMac11,2":
+            if self.constants.custom_model and self.model == "iMac11,2":
                 self.config["DeviceProperties"]["Add"]["PciRoot(0x0)/Pci(0x3,0x0)/Pci(0x0,0x0)"].update({
                     "model": "AMD Radeon Pro WX 3200",
                     "device-id": binascii.unhexlify("FF67"),

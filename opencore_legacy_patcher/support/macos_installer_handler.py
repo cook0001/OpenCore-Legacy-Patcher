@@ -36,6 +36,12 @@ DEFAULT_MIN_INSTALLER_PARTITION_BYTES: int = 17_000_000_000
 DEFAULT_MIN_OCPBP_PARTITION_BYTES: int = 4_000_000_000
 DEFAULT_INSTALLER_HEADROOM_BYTES: int = 2_500_000_000
 EFI_PARTITION_OVERHEAD_BYTES: int = 250_000_000
+MIN_INSTALLER_PARTITION_BYTES: int = 15_032_385_536
+MIN_LISTED_PARTITION_BYTES: int = 1_000_000_000
+PARTITION_CREATEINSTALLMEDIA_HEADROOM_BYTES: int = 500_000_000
+ELIGIBLE_PARTITION_CONTENTS: tuple = ("Apple_HFS", "Apple_HFSX", "Microsoft Basic Data")
+_PARTITION_NODE_RE = re.compile(r"^/dev/disk\d+s\d+$")
+_WHOLE_DISK_NODE_RE = re.compile(r"^/dev/disk\d+$")
 
 tmp_dir = tempfile.TemporaryDirectory()
 
@@ -58,6 +64,61 @@ def measure_installer_app_size(installer_path: Optional[Union[str, Path]]) -> in
             except OSError:
                 continue
     return total_bytes
+
+
+def compute_min_partition_bytes(installer_path: Optional[Union[str, Path]] = None) -> int:
+    """
+    Minimum GPT partition size required to flash a macOS installer onto a single partition.
+    """
+    app_bytes = measure_installer_app_size(installer_path)
+    if app_bytes > 0:
+        return max(app_bytes + PARTITION_CREATEINSTALLMEDIA_HEADROOM_BYTES, MIN_INSTALLER_PARTITION_BYTES)
+    return MIN_INSTALLER_PARTITION_BYTES
+
+
+def normalize_partition_identifier(partition: str, whole_disk: Optional[str] = None) -> Optional[str]:
+    """
+    Validate and normalize a macOS partition device node (e.g. 'disk4s3' -> '/dev/disk4s3').
+    When whole_disk is supplied, enforces that the partition belongs to that parent disk.
+    """
+    if not partition or not isinstance(partition, str):
+        return None
+    part_node = partition.strip()
+    if not part_node.startswith("/dev/"):
+        part_node = f"/dev/{part_node}"
+    if not _PARTITION_NODE_RE.fullmatch(part_node):
+        return None
+
+    if whole_disk is not None:
+        disk_node = whole_disk.strip()
+        if not disk_node.startswith("/dev/"):
+            disk_node = f"/dev/{disk_node}"
+        if not _WHOLE_DISK_NODE_RE.fullmatch(disk_node):
+            return None
+        if not part_node.startswith(f"{disk_node}s"):
+            return None
+
+    return part_node
+
+
+def _read_diskutil_info_plist(device_identifier: str) -> Optional[dict]:
+    """
+    Query `diskutil info -plist` for a disk or partition, stripping corrupted
+    XML control characters in MediaName/VolumeName if needed.
+    """
+    res = subprocess.run(["/usr/sbin/diskutil", "info", "-plist", device_identifier], stdout=subprocess.PIPE)
+    raw = res.stdout.strip()
+    if not raw:
+        return None
+    try:
+        return plistlib.loads(raw)
+    except Exception:
+        decoded = raw.decode("utf-8", errors="ignore")
+        sanitized = re.sub(r"(<key>(?:MediaName|VolumeName)</key>\s*<string>).*?(</string>)", r"\1\2", decoded, flags=re.DOTALL)
+        try:
+            return plistlib.loads(sanitized.encode("utf-8"))
+        except Exception:
+            return None
 
 
 def compute_ocpbp_usb_layout(
@@ -139,13 +200,15 @@ class InstallerCreation():
         disk: str,
         ocpbp_enabled: bool = False,
         installer_partition_size: Optional[str] = None,
+        target_partition: Optional[str] = None,
     ) -> bool:
         """
         Creates installer.sh to be piped to OCLP-Helper and run as admin
 
         Script includes:
-        - Format provided disk as HFS+ GPT (or 3-partition GPT with OCPBP volume)
-        - Run createinstallmedia on provided disk
+        - Format provided disk as HFS+ GPT (or 3-partition GPT with OCPBP volume),
+          or format only target_partition via `diskutil eraseVolume`
+        - Run createinstallmedia on provided disk or partition
 
         Implementing this into a single installer.sh script allows us to only call
         OCLP-Helper once to avoid nagging the user about permissions
@@ -156,10 +219,21 @@ class InstallerCreation():
             disk (str): Disk to install to
             ocpbp_enabled (bool): Pre-partition GPT disk with EFI + OCLP-Installer + OCPBP
             installer_partition_size (Optional[str]): Explicit size for OCLP-Installer partition (e.g. '19G')
+            target_partition (Optional[str]): Specific GPT partition node (e.g. '/dev/disk4s3') to format instead of whole disk
 
         Returns:
             bool: True if successful, False otherwise
         """
+
+        normalized_partition = None
+        if target_partition is not None:
+            if ocpbp_enabled:
+                logging.error("Cannot combine single-partition mode with 3-partition OCPBP whole-disk layout")
+                return False
+            normalized_partition = normalize_partition_identifier(target_partition, disk)
+            if normalized_partition is None:
+                logging.error(f"Invalid target partition '{target_partition}' for disk '{disk}'")
+                return False
 
         additional_args = ""
         script_location = Path(tmp_location) / Path("Installer.sh")
@@ -210,18 +284,42 @@ class InstallerCreation():
             with plist_path.open("rb") as plist_file:
                 plist = plistlib.load(plist_file)
             if "DTPlatformVersion" in plist:
-                platform_version = plist["DTPlatformVersion"]
-                platform_version = platform_version.split(".")[0]
-                if platform_version[0] == "10":
-                    if int(platform_version[1]) < 13:
-                        additional_args = f" --applicationpath '{installer_path}'"
+                version_parts = str(plist["DTPlatformVersion"]).split(".")
+                if len(version_parts) >= 2 and version_parts[0] == "10":
+                    try:
+                        if int(version_parts[1]) < 13:
+                            additional_args = f" --applicationpath {shlex.quote(str(installer_path))}"
+                    except ValueError:
+                        pass
 
         if script_location.exists():
             script_location.unlink()
         script_location.touch()
 
         with script_location.open("w") as script:
-            if ocpbp_enabled:
+            if normalized_partition:
+                quoted_part = shlex.quote(normalized_partition)
+                quoted_cim = shlex.quote(createinstallmedia_path)
+                script.write(
+                    "#!/bin/bash\n"
+                    f"if /usr/sbin/diskutil eraseVolume JHFS+ OCLP-Installer {quoted_part}; then\n"
+                    '    info_plist="$(/usr/bin/mktemp)"\n'
+                    "    trap '/bin/rm -f \"$info_plist\"' EXIT\n"
+                    f'    /usr/sbin/diskutil info -plist {quoted_part} > "$info_plist"\n'
+                    "    target_mount=\"$(/usr/libexec/PlistBuddy -c 'Print :MountPoint' \"$info_plist\" 2>/dev/null || true)\"\n"
+                    '    if [ -z "$target_mount" ] || [ ! -d "$target_mount" ]; then\n'
+                    f"        /usr/sbin/diskutil mount {quoted_part}\n"
+                    f'        /usr/sbin/diskutil info -plist {quoted_part} > "$info_plist"\n'
+                    "        target_mount=\"$(/usr/libexec/PlistBuddy -c 'Print :MountPoint' \"$info_plist\" 2>/dev/null || true)\"\n"
+                    "    fi\n"
+                    '    if [ -z "$target_mount" ] || [ ! -d "$target_mount" ]; then\n'
+                    f'        echo "Failed to resolve mount point for {normalized_partition}" >&2\n'
+                    "        exit 1\n"
+                    "    fi\n"
+                    f'    {quoted_cim} --volume "$target_mount" --nointeraction{additional_args}\n'
+                    "fi\n"
+                )
+            elif ocpbp_enabled:
                 size_arg = installer_partition_size
                 if not size_arg:
                     app_bytes = original_app_size or measure_installer_app_size(installer_path) or 14_000_000_000
@@ -392,7 +490,7 @@ fi
 
     def list_disk_to_format(self) -> dict:
         """
-        List applicable disks for macOS installer creation
+        List applicable disks (and eligible GPT partitions) for macOS installer creation.
         Only lists disks that are:
         - 14GB or larger
         - External
@@ -404,7 +502,6 @@ fi
             dict: Dictionary of disks
         """
 
-        all_disks:  dict = {}
         list_disks: dict = {}
 
         # TODO: AllDisksAndPartitions is not supported in Snow Leopard and older
@@ -416,36 +513,72 @@ fi
             disks = plistlib.loads(subprocess.run(["/usr/sbin/diskutil", "list", "-plist"], stdout=subprocess.PIPE).stdout.decode().strip().encode())
 
         for disk in disks["AllDisksAndPartitions"]:
+            disk_id = disk.get("DeviceIdentifier")
+            if not disk_id:
+                continue
+            disk_info = _read_diskutil_info_plist(disk_id)
+            if not disk_info:
+                continue
             try:
-                disk_info = plistlib.loads(subprocess.run(["/usr/sbin/diskutil", "info", "-plist", disk["DeviceIdentifier"]], stdout=subprocess.PIPE).stdout.decode().strip().encode())
-            except:
-                # Chinesium USB can have garbage data in MediaName
-                diskutil_output = subprocess.run(["/usr/sbin/diskutil", "info", "-plist", disk["DeviceIdentifier"]], stdout=subprocess.PIPE).stdout.decode().strip()
-                ungarbafied_output = re.sub(r'(<key>MediaName</key>\s*<string>).*?(</string>)', r'\1\2', diskutil_output).encode()
-                disk_info = plistlib.loads(ungarbafied_output)
-            try:
-                all_disks[disk["DeviceIdentifier"]] = {"identifier": disk_info["DeviceNode"], "name": disk_info.get("MediaName", "Disk"), "size": disk_info["TotalSize"], "removable": disk_info["Internal"], "partitions": {}}
+                disk_node = disk_info["DeviceNode"]
+                disk_size = disk_info["TotalSize"]
+                is_internal = disk_info["Internal"]
             except KeyError:
                 # Avoid crashing with CDs installed
                 continue
 
-        for disk in all_disks:
             # Strip disks that are under 14GB (15,032,385,536 bytes)
             # createinstallmedia isn't great at detecting if a disk has enough space
-            if not any(all_disks[disk]['size'] > 15032385536 for partition in all_disks[disk]):
+            if disk_size <= MIN_INSTALLER_PARTITION_BYTES:
                 continue
             # Strip internal disks as well (avoid user formatting their SSD/HDD)
-            # Ensure user doesn't format their boot drive
-            if not any(all_disks[disk]['removable'] is False for partition in all_disks[disk]):
+            if is_internal is not False:
                 continue
 
-            list_disks.update({
-                disk: {
-                    "identifier": all_disks[disk]["identifier"],
-                    "name": all_disks[disk]["name"],
-                    "size": all_disks[disk]["size"],
-                }
-            })
+            scheme = disk_info.get("Content") or disk.get("Content", "")
+            raw_partitions = disk.get("Partitions", [])
+            has_efi = any(p.get("Content") == "EFI" for p in raw_partitions)
+            eligible_partitions: dict = {}
+
+            if scheme == "GUID_partition_scheme":
+                for partition in raw_partitions:
+                    part_id = partition.get("DeviceIdentifier")
+                    part_content = partition.get("Content", "")
+                    if not part_id or part_content not in ELIGIBLE_PARTITION_CONTENTS:
+                        continue
+                    part_info = _read_diskutil_info_plist(part_id)
+                    if not part_info:
+                        continue
+                    if (
+                        part_info.get("Internal") is True
+                        or part_info.get("OSInternal") is True
+                        or part_info.get("OSInternalMedia") is True
+                        or part_info.get("MountPoint") == "/"
+                        or part_info.get("WritableMedia") is False
+                        or part_info.get("Writable") is False
+                    ):
+                        continue
+                    part_size = part_info.get("TotalSize", partition.get("Size", 0))
+                    if part_size < MIN_LISTED_PARTITION_BYTES:
+                        continue
+                    eligible_partitions[part_id] = {
+                        "identifier": part_info.get("DeviceNode", f"/dev/{part_id}"),
+                        "partition": part_id,
+                        "name": part_info.get("VolumeName") or partition.get("VolumeName") or "Untitled",
+                        "size": part_size,
+                        "fs": part_info.get("FilesystemType", part_content),
+                        "type": part_content,
+                        "mount_point": part_info.get("MountPoint", ""),
+                    }
+
+            list_disks[disk_id] = {
+                "identifier": disk_node,
+                "name": disk_info.get("MediaName", "Disk"),
+                "size": disk_size,
+                "scheme": scheme,
+                "has_efi": has_efi,
+                "partitions": eligible_partitions,
+            }
 
         return list_disks
 

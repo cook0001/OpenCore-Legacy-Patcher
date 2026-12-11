@@ -100,6 +100,19 @@ INSTALL_OC = {
     "update_patches_msg": "OpenCore has finished installing to disk.\n\nWould you like to update your root patches next? This will require a reboot.",
     "reboot_msg": "OpenCore has finished installing to disk.\n\nReboot, hold the Option key, and choose EFI Boot / OpenCore.\n\nWould you like to reboot now?",
     "eject_msg": "OpenCore has finished installing to disk.\n\nYou can eject the drive, insert it into the {model}, reboot holding Option, and select EFI Boot.",
+    "windows_esp_title": "Windows Boot Loader Detected",
+    "windows_esp_msg": (
+        "Partition {partition} already contains a Windows EFI bootloader "
+        "(EFI/Microsoft/Boot/bootmgfw.efi).\n\n"
+        "Sharing an EFI partition with Windows can cause boot conflicts when using "
+        "macOS Startup Disk, Windows Boot Camp Control Panel, or Windows Update.\n\n"
+        "For dual-boot setups, create a separate 200 MB MS-DOS (FAT) partition in Disk Utility "
+        "(for example, named OPENCORE) and install OpenCore there instead.\n\n"
+        "Do you still want to install OpenCore onto {partition}?"
+    ),
+    "windows_esp_boot_efi_note": (
+        "\n\nNote: boot_efi mode is enabled and will overwrite EFI/BOOT/BOOTx64.efi on this partition."
+    ),
 }
 
 SYS_PATCH = {
@@ -158,12 +171,25 @@ INSTALLER = {
     "select_local": "Select a local macOS Installer:",
     "no_local": "No macOS installers found in /Applications.",
     "fetching_usb": "Scanning local disks...",
-    "select_usb": "Select target USB drive (ALL DATA WILL BE ERASED):",
+    "select_usb": "Select target USB or external drive:",
     "no_usb": "No eligible USB or external disks found.",
     "rescan_usb": "Rescan Disks",
+    "select_target_title": "Select Target on {disk}",
+    "erase_disk_btn": "Erase Entire Disk: {disk} ({size})",
+    "erase_disk_ocpbp_btn": "Erase Entire Disk (OCPBP 3-Partition): {disk} ({size})",
+    "or_select_partition": "Or erase a single existing GPT partition (keeps EFI and other partitions):",
+    "no_efi_note": "Note: This disk has no EFI partition. Install OpenCore on another drive or erase the entire disk.",
+    "partition_ocpbp_note": "Single-partition mode creates a standard installer (OCPBP 3-partition layout requires erasing the entire disk).",
     "ocpbp_checkbox": "Build OCPBP USB (3-partition offline Recovery patcher)",
     "ocpbp_fit_note": "Creates EFI + OCLP-Installer ({installer_size}) + OCPBP offline payload volume.",
     "ocpbp_small_note": "Requires ~{required_size}+ USB drive for 3-partition layout (smaller drives use standard installer).",
+    "tahoe_fusion_title": "Fusion Drive Not Supported in macOS Tahoe",
+    "tahoe_fusion_msg": (
+        "A Fusion Drive was detected on this Mac. Apple removed APFS Fusion Drive support "
+        "in macOS Tahoe 26, so Fusion containers cannot be mounted and appear as split drives.\n\n"
+        "To install macOS Tahoe, back up your data, split the Fusion Drive, and install onto a "
+        "standalone SSD, or use macOS Sequoia 15 to keep your Fusion Drive intact."
+    ),
 }
 
 SETTINGS = {
