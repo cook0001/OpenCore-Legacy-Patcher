@@ -20,6 +20,7 @@ concurrency:
 jobs:
   dispatch:
     name: Dispatch Release to PatchCraft Site
+    if: github.event_name != 'release' || !contains(github.event.release.tag_name, '-test')
     runs-on: ubuntu-latest
     timeout-minutes: 5
     env:
