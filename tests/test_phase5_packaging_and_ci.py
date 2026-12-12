@@ -970,6 +970,177 @@ class Phase5PackagingAndCITests(unittest.TestCase):
                 finally:
                     os.chdir(prev_cwd)
 
+    def test_reroute_payloads_routes_downloads_outside_payloads_dmg_and_cleans_installer_pkg(self):
+        from opencore_legacy_patcher import constants
+        from opencore_legacy_patcher.support import reroute_payloads
+
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            fake_dmg = root / "payloads.dmg"
+            fake_dmg.write_bytes(b"dmg")
+
+            c = constants.Constants()
+            c.launcher_script = None
+            c.launcher_binary = str(root / "OpenCore-Patcher")
+            c.original_path = root
+
+            with (
+                mock.patch.object(reroute_payloads.RoutePayloadDiskImage, "_unmount_active_dmgs"),
+                mock.patch("opencore_legacy_patcher.support.reroute_payloads.subprocess.run", return_value=types.SimpleNamespace(returncode=0, stdout=b"")),
+                mock.patch("opencore_legacy_patcher.support.reroute_payloads.atexit.register"),
+            ):
+                router = reroute_payloads.RoutePayloadDiskImage(c)
+                try:
+                    self.assertTrue(c.download_path.is_dir())
+                    self.assertEqual(c.download_path, c.current_path / "downloads")
+                    self.assertNotEqual(c.download_path, c.payload_path)
+                    self.assertEqual(c.installer_pkg_path.parent, c.download_path)
+                    self.assertEqual(c.installer_pkg_zip_path.parent, c.download_path)
+                    self.assertEqual(c.kdk_download_path.parent, c.download_path)
+                    self.assertEqual(c.metallib_download_path.parent, c.download_path)
+                finally:
+                    router.temp_dir.cleanup()
+
+        # Verify installer extraction reads from download_path and unlinks InstallAssistant.pkg on success
+        wx_stub = _AutoWxModule("wx")
+        wx_stub.OK = 0x04
+        wx_stub.YES = 0x02
+        wx_stub.YES_NO = 0x0A
+        wx_stub.ICON_ERROR = 0x200
+        wx_stub.ICON_QUESTION = 0x400
+        wx_stub.MessageBox = mock.Mock(return_value=0)
+        wx_adv = _AutoWxModule("wx.adv")
+        wx_html2 = _AutoWxModule("wx.html2")
+
+        with mock.patch.dict(sys.modules, {"wx": wx_stub, "wx.adv": wx_adv, "wx.html2": wx_html2}):
+            sys.modules.pop("opencore_legacy_patcher.wx_gui.gui_macos_installer_download", None)
+            sys.modules.pop("opencore_legacy_patcher.wx_gui.gui_support", None)
+            from opencore_legacy_patcher.wx_gui import gui_macos_installer_download
+
+            with tempfile.TemporaryDirectory() as tmp:
+                dl_dir = Path(tmp) / "downloads"
+                dl_dir.mkdir()
+                pkg_file = dl_dir / "InstallAssistant.pkg"
+                pkg_file.write_bytes(b"pkg")
+
+                c = constants.Constants()
+                c._download_path_override = dl_dir
+
+                panel = gui_macos_installer_download.macOSInstallerCatalogPanel.__new__(
+                    gui_macos_installer_download.macOSInstallerCatalogPanel
+                )
+                panel.constants = c
+                panel.app = mock.Mock()
+                panel._set_step = mock.Mock()
+
+                seen_paths = []
+
+                def _fake_install(_self, path):
+                    seen_paths.append(Path(path))
+                    return True
+
+                with (
+                    mock.patch.object(gui_macos_installer_download.gui_support, "IndeterminateProgressPanel", return_value=mock.Mock()),
+                    mock.patch.object(gui_macos_installer_download.gui_support, "wait_for_thread", side_effect=lambda t: t.join()),
+                    mock.patch.object(gui_macos_installer_download.macos_installer_handler.InstallerCreation, "install_macOS_installer", _fake_install),
+                ):
+                    panel._validate_and_extract("abc", "abc")
+
+                self.assertEqual(seen_paths, [dl_dir])
+                self.assertFalse(pkg_file.exists())
+
+    def test_gui_callafter_guards_deleted_widgets_and_dedupes_download_progress(self):
+        from opencore_legacy_patcher import constants
+
+        self.assertEqual(constants.Constants().thread_sleep_interval, 0.05)
+
+        wx_stub = _AutoWxModule("wx")
+        wx_stub.CallAfter = lambda fn, *args, **kwargs: fn(*args, **kwargs)
+        wx_stub.Yield = mock.Mock()
+        wx_adv = _AutoWxModule("wx.adv")
+        wx_html2 = _AutoWxModule("wx.html2")
+
+        with mock.patch.dict(sys.modules, {"wx": wx_stub, "wx.adv": wx_adv, "wx.html2": wx_html2}):
+            sys.modules.pop("opencore_legacy_patcher.wx_gui.gui_support", None)
+            sys.modules.pop("opencore_legacy_patcher.wx_gui.gui_download", None)
+            from opencore_legacy_patcher.wx_gui import gui_support, gui_download
+
+            class _FakeWidget:
+                def __init__(self, alive=True, deleting=False):
+                    self.alive = alive
+                    self.deleting = deleting
+                    self.appended = []
+                    self.values = []
+
+                def __bool__(self):
+                    return self.alive
+
+                def IsBeingDeleted(self):
+                    return self.deleting
+
+                def AppendText(self, text):
+                    if not self.alive:
+                        raise RuntimeError("wrapped C/C++ object of type TextCtrl has been deleted")
+                    self.appended.append(text)
+
+                def SetValue(self, value):
+                    if not self.alive:
+                        raise RuntimeError("wrapped C/C++ object of type Gauge has been deleted")
+                    self.values.append(value)
+
+            live_text = _FakeWidget(alive=True, deleting=False)
+            deleting_text = _FakeWidget(alive=True, deleting=True)
+            dead_text = _FakeWidget(alive=False, deleting=False)
+
+            gui_support.ThreadHandler(live_text)._append_text("hello\n")
+            gui_support.ThreadHandler(deleting_text)._append_text("skip\n")
+            gui_support.ThreadHandler(dead_text)._append_text("skip\n")
+            self.assertEqual(live_text.appended, ["hello\n"])
+            self.assertEqual(deleting_text.appended, [])
+            self.assertEqual(dead_text.appended, [])
+
+            live_gauge = _FakeWidget(alive=True)
+            dead_gauge = _FakeWidget(alive=False)
+            cb_live = gui_support.GaugePulseCallback.__new__(gui_support.GaugePulseCallback)
+            cb_live.pulse_thread_active = True
+            cb_live.gauge = live_gauge
+            cb_live._apply_gauge_value(42)
+            self.assertEqual(live_gauge.values, [42])
+
+            cb_dead = gui_support.GaugePulseCallback.__new__(gui_support.GaugePulseCallback)
+            cb_dead.pulse_thread_active = True
+            cb_dead.gauge = dead_gauge
+            cb_dead._apply_gauge_value(42)
+            self.assertEqual(dead_gauge.values, [])
+
+            # DownloadPanel deduplicates repeated integer percentage SetValue calls
+            panel = gui_download.DownloadPanel.__new__(gui_download.DownloadPanel)
+            panel.constants = constants.Constants()
+            panel.constants.thread_sleep_interval = 0
+            panel.app = mock.Mock()
+            panel.item_name = "Test"
+            panel.user_cancelled = False
+            panel.progress_bar = mock.Mock()
+            panel.amount_label = mock.Mock()
+
+            polls = iter([True, True, True, False])
+            pcts = iter([25.1, 25.4, 26.0])
+            dl_obj = mock.Mock()
+            dl_obj.is_active.side_effect = lambda: next(polls)
+            dl_obj.get_percent.side_effect = lambda: next(pcts)
+            dl_obj.get_time_remaining.return_value = 10
+            dl_obj.downloaded_file_size = 250
+            dl_obj.total_file_size = 1000
+            dl_obj.get_speed.return_value = 100
+            dl_obj.download_complete = True
+            panel.download_obj = dl_obj
+
+            self.assertTrue(panel.run())
+            self.assertEqual(
+                [call.args[0] for call in panel.progress_bar.SetValue.call_args_list],
+                [25, 26],
+            )
+
 
 if __name__ == "__main__":
     unittest.main()

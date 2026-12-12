@@ -771,12 +771,14 @@ class macOSInstallerFlashPanel(wx.Panel):
 
         if str(path).endswith(".zip"):
             asset_state["detail"] = "Extracting AutoPkg-Assets.pkg..."
-            ocpbp_extracted_pkg = self.constants.payload_path / "AutoPkg-Assets-OCPBP.pkg"
+            extract_dir = Path(self.constants.installer_pkg_path).parent
+            extract_dir.mkdir(parents=True, exist_ok=True)
+            ocpbp_extracted_pkg = extract_dir / "AutoPkg-Assets-OCPBP.pkg"
             if Path(self.constants.installer_pkg_path).exists():
                 subprocess.run(["/bin/rm", self.constants.installer_pkg_path])
             if ocpbp_extracted_pkg.exists():
                 subprocess.run(["/bin/rm", str(ocpbp_extracted_pkg)])
-            unzip = subprocess.run(["/usr/bin/ditto", "-V", "-x", "-k", "--sequesterRsrc", "--rsrc", self.constants.installer_pkg_zip_path, self.constants.payload_path])
+            unzip = subprocess.run(["/usr/bin/ditto", "-V", "-x", "-k", "--sequesterRsrc", "--rsrc", self.constants.installer_pkg_zip_path, extract_dir])
             if unzip.returncode == 0 and ocpbp_extracted_pkg.exists() and not Path(self.constants.installer_pkg_path).exists():
                 ocpbp_extracted_pkg.rename(self.constants.installer_pkg_path)
             if unzip.returncode != 0 or not Path(self.constants.installer_pkg_path).exists():

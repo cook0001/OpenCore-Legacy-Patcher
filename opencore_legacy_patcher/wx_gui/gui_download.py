@@ -76,6 +76,7 @@ class DownloadPanel(wx.Panel):
         try:
             self.download_obj.download()
             last_label = ""
+            last_pct = None
             while self.download_obj.is_active():
                 pct = round(self.download_obj.get_percent())
                 if pct == -1:
@@ -84,6 +85,7 @@ class DownloadPanel(wx.Panel):
                         f"({utilities.human_fmt(self.download_obj.get_speed())}/s)"
                     )
                     self.progress_bar.Pulse()
+                    last_pct = None
                 else:
                     amount_str = (
                         f"{utilities.seconds_to_readable_time(self.download_obj.get_time_remaining())} left - "
@@ -91,7 +93,10 @@ class DownloadPanel(wx.Panel):
                         f"{utilities.human_fmt(self.download_obj.total_file_size)} "
                         f"({utilities.human_fmt(self.download_obj.get_speed())}/s)"
                     )
-                    self.progress_bar.SetValue(max(1, min(int(pct), 100)))
+                    clamped = max(1, min(int(pct), 100))
+                    if clamped != last_pct:
+                        last_pct = clamped
+                        self.progress_bar.SetValue(clamped)
 
                 if amount_str != last_label:
                     last_label = amount_str

@@ -29,7 +29,7 @@ class UpdatePanel(wx.Panel):
         logging.info("Initializing Update Panel")
         self.app = app
         self.constants = global_constants
-        self.update_staging_dir = self.constants.payload_path / "update_staging"
+        self.update_staging_dir = self.constants.download_path / "update_staging"
         self.downloaded_file_path: Optional[Path] = None
         self.pkg_download_path: Optional[Path] = None
         self._step_notice: Optional[tuple] = None

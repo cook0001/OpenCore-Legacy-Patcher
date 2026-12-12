@@ -279,7 +279,7 @@ class macOSInstallerCatalogPanel(wx.Panel):
         expected_checksum, checksum_algo = self.catalog_products.checksum_for_product(selected)
         download_obj = network_handler.DownloadObject(
             selected["InstallAssistant"]["URL"],
-            self.constants.payload_path / "InstallAssistant.pkg",
+            self.constants.download_path / "InstallAssistant.pkg",
             checksum_algo=checksum_algo,
         )
         icon = self.constants.icons_path[self._macos_version_to_icon(selected["InstallAssistant"]["XNUMajor"])]
@@ -319,7 +319,7 @@ class macOSInstallerCatalogPanel(wx.Panel):
             self.extract_result = False
 
             def _extract():
-                self.extract_result = macos_installer_handler.InstallerCreation().install_macOS_installer(self.constants.payload_path)
+                self.extract_result = macos_installer_handler.InstallerCreation().install_macOS_installer(self.constants.download_path)
 
             thread = threading.Thread(target=_extract)
             thread.start()
@@ -331,6 +331,11 @@ class macOSInstallerCatalogPanel(wx.Panel):
             wx.MessageBox(gui_strings.INSTALLER["extract_fail"], "Error", wx.OK | wx.ICON_ERROR)
             self.app.go_home()
             return
+
+        try:
+            (self.constants.download_path / "InstallAssistant.pkg").unlink(missing_ok=True)
+        except OSError:
+            pass
 
         answer = wx.MessageBox(
             gui_strings.INSTALLER["flash_prompt_msg"],
