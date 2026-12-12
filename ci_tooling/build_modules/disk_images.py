@@ -7,7 +7,7 @@ import subprocess
 from pathlib import Path
 
 from opencore_legacy_patcher import constants
-from opencore_legacy_patcher.support import subprocess_wrapper
+from opencore_legacy_patcher.support import dmg_compat, subprocess_wrapper
 
 
 
@@ -87,6 +87,8 @@ class GenerateDiskImages:
             is_stale = self._payloads_dmg_is_stale(dmg_path, Path("./payloads"))
             if self.reset_dmg_cache is False and not is_stale:
                 print("- payloads.dmg already exists, skipping creation")
+                if dmg_compat.ensure_legacy_dmg_keyblob(dmg_path):
+                    print("- Re-wrapped payloads.dmg keyblob for macOS 12 and older compatibility")
                 return
 
             if is_stale and self.reset_dmg_cache is False:
@@ -109,6 +111,9 @@ class GenerateDiskImages:
             '-srcfolder', './payloads',
             '-passphrase', 'password', '-encryption'
         ], stdout=subprocess.PIPE, stderr=subprocess.PIPE)
+
+        if dmg_compat.ensure_legacy_dmg_keyblob(dmg_path):
+            print("- Re-wrapped payloads.dmg keyblob for macOS 12 and older compatibility")
 
         print("DMG generation complete")
 
@@ -137,6 +142,8 @@ class GenerateDiskImages:
                     )
                 else:
                     print(f"- {resource} already exists, skipping download")
+                    if dmg_compat.ensure_legacy_dmg_keyblob(Path(f"./{resource}")):
+                        print(f"- Re-wrapped {resource} keyblob for macOS 12 and older compatibility")
                     continue
 
             print(f"- Downloading {resource}...")
@@ -152,6 +159,9 @@ class GenerateDiskImages:
             if not Path(f"./{resource}").exists():
                 print(f"- {resource} not found")
                 raise Exception(f"{resource} not found")
+
+            if dmg_compat.ensure_legacy_dmg_keyblob(Path(f"./{resource}")):
+                print(f"- Re-wrapped {resource} keyblob for macOS 12 and older compatibility")
 
 
     def generate(self) -> None:

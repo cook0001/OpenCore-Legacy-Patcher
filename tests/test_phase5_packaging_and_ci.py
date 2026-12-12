@@ -859,6 +859,113 @@ class Phase5PackagingAndCITests(unittest.TestCase):
             release_yml,
         )
 
+    def test_dmg_compat_rewraps_aes_keyblob_to_3des_and_is_idempotent(self):
+        import hashlib
+        import struct
+        from ci_tooling.build_modules import disk_images
+        from opencore_legacy_patcher.support import dmg_compat
+
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+
+            # Non-encrcdsa file is ignored without error
+            plain = root / "plain.dmg"
+            plain.write_bytes(b"not-encrypted")
+            self.assertFalse(dmg_compat.ensure_legacy_dmg_keyblob(plain))
+
+            # Build a realistic 2-keyslot encrcdsa v2 header (password slot + secondary slot)
+            salt = bytes(range(20))
+            iv_8 = b"\x11\x22\x33\x44\x55\x66\x77\x88"
+            iv_32 = iv_8 + b"\x00" * 24
+            kdf_iter = 1000
+            key_blob_plain = bytes(range(41))
+            derived = hashlib.pbkdf2_hmac("sha1", b"password", salt, kdf_iter, dklen=24)
+
+            if sys.platform == "darwin":
+                aes_wrapped = dmg_compat._cccrypt(
+                    dmg_compat._CC_ENCRYPT, dmg_compat._CC_ALG_AES, derived, iv_32[:16], key_blob_plain
+                )
+                crypto_cm = contextlib.nullcontext()
+            else:
+                aes_wrapped = b"A" * 48
+                fake_des_wrapped = b"D" * 48
+
+                def _fake_cccrypt(op, alg, key, iv, data):
+                    self.assertEqual(key, derived)
+                    if op == dmg_compat._CC_DECRYPT:
+                        self.assertEqual(alg, dmg_compat._CC_ALG_AES)
+                        self.assertEqual(iv, iv_32[:16])
+                        self.assertEqual(data, aes_wrapped)
+                        return key_blob_plain
+                    self.assertEqual(op, dmg_compat._CC_ENCRYPT)
+                    self.assertEqual(alg, dmg_compat._CC_ALG_3DES)
+                    self.assertEqual(iv, iv_8)
+                    self.assertEqual(data, key_blob_plain)
+                    return fake_des_wrapped
+
+                crypto_cm = mock.patch.object(dmg_compat, "_cccrypt", side_effect=_fake_cccrypt)
+
+            buf = bytearray(0x400)
+            buf[0:8] = b"encrcdsa"
+            struct.pack_into(">I", buf, 8, 2)
+            struct.pack_into(">I", buf, 72, 2)
+            struct.pack_into(">IQQ", buf, 76, 1, 0x74, 0x268)
+            struct.pack_into(">IQQ", buf, 96, 3, 0x2DC, 0x80)
+            buf[0x2DC:0x35C] = b"\xAB" * 0x80
+
+            pw_off = 0x74
+            struct.pack_into(">4I", buf, pw_off, 103, 0, kdf_iter, len(salt))
+            buf[pw_off + 0x10:pw_off + 0x10 + len(salt)] = salt
+            struct.pack_into(">I", buf, pw_off + 0x30, 8)
+            buf[pw_off + 0x34:pw_off + 0x54] = iv_32
+            struct.pack_into(">5I", buf, pw_off + 0x54, 192, 0x80000001, 7, 6, len(aes_wrapped))
+            buf[pw_off + 0x68:pw_off + 0x68 + len(aes_wrapped)] = aes_wrapped
+
+            fake_dmg = root / "test.dmg"
+            fake_dmg.write_bytes(buf)
+
+            with crypto_cm:
+                self.assertTrue(dmg_compat.ensure_legacy_dmg_keyblob(fake_dmg))
+                after = fake_dmg.read_bytes()
+                # Secondary keyslot untouched
+                self.assertEqual(after[0x2DC:0x35C], b"\xAB" * 0x80)
+                key_bits, blob_algo, blob_pad, blob_mode, blob_sz = struct.unpack_from(">5I", after, pw_off + 0x54)
+                self.assertEqual((key_bits, blob_algo, blob_pad, blob_mode), (192, 0x00000011, 7, 6))
+                des_wrapped = after[pw_off + 0x68:pw_off + 0x68 + blob_sz]
+                if sys.platform == "darwin":
+                    recovered = dmg_compat._cccrypt(
+                        dmg_compat._CC_DECRYPT, dmg_compat._CC_ALG_3DES, derived, iv_8, des_wrapped
+                    )
+                    self.assertEqual(recovered, key_blob_plain)
+                else:
+                    self.assertEqual(des_wrapped, fake_des_wrapped)
+
+                # Second pass is idempotent
+                self.assertFalse(dmg_compat.ensure_legacy_dmg_keyblob(fake_dmg))
+                self.assertEqual(fake_dmg.read_bytes(), after)
+
+                # Cached DMGs in disk_images.py also get checked for legacy keyblob compatibility
+                prev_cwd = Path.cwd()
+                try:
+                    os.chdir(root)
+                    (root / "payloads").mkdir()
+                    cached_payloads = root / "payloads.dmg"
+                    cached_payloads.write_bytes(buf)
+                    cached_ub = root / "Universal-Binaries.dmg"
+                    cached_ub.write_bytes(buf)
+                    os.utime(root / "payloads", (1000, 1000))
+                    os.utime(cached_payloads, (2000, 2000))
+
+                    gen = disk_images.GenerateDiskImages(reset_dmg_cache=False)
+                    gen._generate_payloads_dmg()
+                    gen._download_resources()
+
+                    for dmg_file in (cached_payloads, cached_ub):
+                        algo = struct.unpack_from(">I", dmg_file.read_bytes(), pw_off + 0x58)[0]
+                        self.assertEqual(algo, 0x00000011)
+                finally:
+                    os.chdir(prev_cwd)
+
 
 if __name__ == "__main__":
     unittest.main()
