@@ -19,6 +19,7 @@ from .. import constants
 from ..datasets import os_data
 
 from . import (
+    dmg_compat,
     network_handler,
     utilities,
     subprocess_wrapper
@@ -470,6 +471,7 @@ fi
             dl.download(spawn_thread=False)
 
         if ub_dst.is_file():
+            dmg_compat.ensure_legacy_dmg_keyblob(ub_dst)
             populated["universal_binaries"] = str(ub_dst)
 
         manifest_path = dest / ".ocpbp-manifest.plist"
