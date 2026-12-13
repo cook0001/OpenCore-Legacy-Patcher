@@ -22,4 +22,4 @@ This patcher is made of multiple external applications from different people and
   * Apple Binaries - Apple Inc.
   * All other patches - respective authors
 
-The remaining files within the OpenCore Legacy Patcher repository are distributed under the [BSD 4-Clause license](https://github.com/dortania/OpenCore-Legacy-Patcher/blob/main/LICENSE.txt).
+The remaining files within the OpenCore Legacy Patcher repository are distributed under the [BSD 4-Clause license](../LICENSE.txt) (upstream Copyright (c) 2020-2025 Dhinak G, Mykola Grymalyuk, and individual contributors; fork modifications Copyright (c) 2026 Daniel Cook).

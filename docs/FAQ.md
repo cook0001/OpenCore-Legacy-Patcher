@@ -26,7 +26,7 @@ Due to limitations with Apple's `createinstallmedia` tool used for installer cre
 * **El Capitan 10.11** to make installers for macOS Ventura.
 * **High Sierra 10.13** to make installers for macOS Sonoma and newer.
 
-The patcher is designed to target **macOS Big Sur 11.x to macOS Sequoia 15.x**.
+The patcher is designed to target **macOS Big Sur 11.x to macOS Tahoe 26.x**.
 * Other versions may work, albeit in a broken state. No support is provided for any version outside of the above.
 
 ## Application versioning

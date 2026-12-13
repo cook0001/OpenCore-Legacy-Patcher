@@ -1,6 +1,6 @@
 > [!IMPORTANT]
 > **Independent Fork Disclaimer:** This repository (`cook0001/OpenCore-Legacy-Patcher`, published via [oclp.patchcraft.dev](https://oclp.patchcraft.dev/)) is an **independent, unofficial fork** of official upstream [dortania/OpenCore-Legacy-Patcher](https://github.com/dortania/OpenCore-Legacy-Patcher).
-> This fork and its maintainer (`@cook0001` / PatchCraft) are independent and **not affiliated with, endorsed by, sponsored by, or supported by Dortania, Dhinak G, Mykola Grymalyuk, or Apple Inc.**
+> This fork and its maintainer (Daniel Cook / `@cook0001`, PatchCraft) are independent and **not affiliated with, endorsed by, sponsored by, or supported by Dortania, Dhinak G, Mykola Grymalyuk, or Apple Inc.**
 >
 > * Official upstream releases and documentation: [dortania/OpenCore-Legacy-Patcher](https://github.com/dortania/OpenCore-Legacy-Patcher)
 > * Bug reports, questions, and support requests for builds from this fork must be filed on [cook0001/OpenCore-Legacy-Patcher Issues](https://github.com/cook0001/OpenCore-Legacy-Patcher/issues). Do not ask Dortania or official upstream support channels for support with this fork.
@@ -24,7 +24,7 @@ Our project's main goal is to breathe new life into Macs no longer supported by 
 
 Noteworthy features of OpenCore Legacy Patcher:
 
-* Support for macOS Big Sur, Monterey, Ventura, Sonoma, and Sequoia
+* Support for macOS Big Sur, Monterey, Ventura, Sonoma, Sequoia, and Tahoe
 * Native Over the Air (OTA) System Updates
 * Supports Penryn and newer Macs
 * Full support for WPA Wi-Fi and Personal Hotspot on BCM943224 and newer wireless chipsets
@@ -44,6 +44,28 @@ Note: Only clean-installs and upgrades are supported. macOS Big Sur installs alr
 Note 2: Currently, OpenCore Legacy Patcher officially supports patching to run macOS Big Sur through Tahoe installs. For older OSes, OpenCore may function; however, support is currently not provided from Dortania.
 
 * For macOS Mojave and Catalina support, we recommend the use of [dosdude1's patchers](http://dosdude1.com)
+
+## System & OS Requirements
+
+| Requirement | Supported / Recommended |
+| :--- | :--- |
+| Host OS (running the app) | OS X 10.10 Yosemite or newer (`macOS 10.12 Sierra` or newer recommended for downloading installers and building OpenCore) |
+| Host OS (creating USB installers) | OS X 10.10+ for Big Sur and Monterey; OS X 10.11 El Capitan+ for Ventura; macOS 10.13 High Sierra+ for Sonoma, Sequoia, and Tahoe (Apple `createinstallmedia` limits) |
+| Host OS (post-install root patching) | macOS 11 Big Sur or newer booted on the target Intel Mac, or offline from macOS Recovery using the OCPBP USB variant |
+| Host CPU architecture | Universal2 (`x86_64` + `arm64`); Intel and Apple Silicon Macs can build external EFIs and USB installers for Intel targets |
+| Target macOS (patching) | macOS 11 Big Sur, 12 Monterey, 13 Ventura, 14 Sonoma, 15 Sequoia, and 26 Tahoe (clean installs and upgrades only) |
+| Target Mac hardware | Supported 2008 (Penryn) and newer Intel Macs listed in [Supported Models](./docs/MODELS.md); PowerPC and Apple Silicon Macs cannot be patched |
+| Target RAM | 3 GB minimum for macOS Sonoma and newer (4 GB+ recommended; 2 GB Macs cannot install or boot Sonoma+) |
+| Host free disk space | At least 2x installer size (~30-35 GB free for Sequoia/Tahoe, ~25-30 GB for Big Sur-Sonoma) to download and extract `InstallAssistant.pkg` |
+| USB flash drive | 32 GB or larger recommended for Sonoma, Sequoia, and Tahoe, and required for 3-partition OCPBP Recovery USBs (16 GB may fit Big Sur-Ventura) |
+| Runtime dependencies | Pre-built `.pkg` / `.app` releases require no Python or Xcode Command Line Tools; running from source requires Python 3.6+ from [python.org](https://www.python.org/downloads/macos/) (Python 3.11 recommended) |
+
+Notes:
+
+* Update the target Mac to its latest natively supported macOS release before upgrading so BootROM firmware is current.
+* Apple removed APFS Fusion Drive support in macOS Tahoe 26; split Fusion Drives onto a standalone SSD for Tahoe, or stay on macOS Sequoia 15 or earlier.
+* When upgrading a Mac running macOS 10.12 Sierra or earlier to Sonoma, Sequoia, or Tahoe, either step through High Sierra 10.13+ / Monterey 12 first or create the USB installer on another Mac running High Sierra 10.13 or newer.
+* On Macs with USB 1.1 internal input controllers (Penryn and select early models), an external USB 2.0 hub with a wired keyboard and mouse is required during macOS Ventura+ installation.
 
 ## Getting Started
 
@@ -114,6 +136,18 @@ For `-OCPBP` builds, pass `OpenCore-Patcher-OCPBP.pkg` or the extracted `OpenCor
 Automated third-party scanner tracking (including documented false positives and run logs): [Third-Party Scanner Transparency Log](https://github.com/cook0001/OpenCore-Legacy-Patcher/issues?q=is%3Aissue+label%3Abridgepatcher-watch).
 
 ## Credits
+
+### Fork Maintainer
+
+* [Daniel Cook (cook0001)](https://github.com/cook0001)
+  * Maintainer of this independent fork ([cook0001/OpenCore-Legacy-Patcher](https://github.com/cook0001/OpenCore-Legacy-Patcher), [oclp.patchcraft.dev](https://oclp.patchcraft.dev/))
+  * [OpenCore Post-Boot Patcher (OCPBP)](https://ocpbp.patchcraft.dev/) offline Recovery USB creator, headless Recovery CLI/TUI, and dual-variant build integration
+  * Single-window wxPython GUI rework, HTTP download retry/resume, and updater lifecycle fixes
+  * `MacPro6,1` EFI/GPU support, PCIe GPU bridge ACPI SSDT generation, `NVMeFix` `initActivePM` heap fix, and Broadwell IGC / Tahoe AMD GCN, Vega, and Navi root-patch fixes
+  * Fusion Drive Tahoe warning, Windows shared ESP detection, single-partition GPT installer support, and interactive pending macOS update cleanup
+  * Universal2 Apple Developer ID signing, notarization, SLSA build provenance, and cross-platform CI test suite
+
+### Upstream OpenCore Legacy Patcher Contributors
 
 * [Acidanthera](https://github.com/Acidanthera)
   * OpenCorePkg, as well as many of the core kexts and tools
