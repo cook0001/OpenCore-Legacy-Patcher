@@ -172,19 +172,48 @@ class InstallerCreation():
         pass
 
 
-    def install_macOS_installer(self, download_path: str) -> bool:
+    def install_macOS_installer(
+        self,
+        download_path: Union[str, Path],
+        on_progress=None,
+        on_phase=None,
+    ) -> bool:
         """
         Installs InstallAssistant.pkg
 
         Parameters:
-            download_path (str): Path to InstallAssistant.pkg
+            download_path (str | Path): Directory containing InstallAssistant.pkg (or path to the .pkg itself)
+            on_progress (callable, optional): Callback receiving float percent (0..100)
+            on_phase (callable, optional): Callback receiving phase/status string
 
         Returns:
             bool: True if successful, False otherwise
         """
 
         logging.info("Extracting macOS installer from InstallAssistant.pkg")
-        result = subprocess_wrapper.run_as_root(["/usr/sbin/installer", "-pkg", f"{Path(download_path)}/InstallAssistant.pkg", "-target", "/"], stdout=subprocess.PIPE, stderr=subprocess.PIPE)
+        pkg_path = Path(download_path)
+        if pkg_path.is_dir() or not pkg_path.name.endswith(".pkg"):
+            pkg_path = pkg_path / "InstallAssistant.pkg"
+
+        if on_progress is not None or on_phase is not None:
+            def _handle_line(line: str) -> None:
+                pct, phase = utilities.parse_installer_progress_line(line)
+                if pct is not None and on_progress is not None:
+                    on_progress(pct)
+                if phase is not None and on_phase is not None:
+                    on_phase(phase)
+
+            result = subprocess_wrapper.run_as_root_streaming(
+                ["/usr/sbin/installer", "-verboseR", "-pkg", str(pkg_path), "-target", "/"],
+                on_line=_handle_line,
+            )
+        else:
+            result = subprocess_wrapper.run_as_root(
+                ["/usr/sbin/installer", "-pkg", str(pkg_path), "-target", "/"],
+                stdout=subprocess.PIPE,
+                stderr=subprocess.PIPE,
+            )
+
         if result.returncode != 0:
             logging.info("Failed to install InstallAssistant")
             subprocess_wrapper.log(result)
@@ -317,6 +346,8 @@ class InstallerCreation():
                     f'        echo "Failed to resolve mount point for {normalized_partition}" >&2\n'
                     "        exit 1\n"
                     "    fi\n"
+                    '    /usr/bin/mdutil -i off "$target_mount" >/dev/null 2>&1 || true\n'
+                    '    /usr/bin/touch "$target_mount/.metadata_never_index" >/dev/null 2>&1 || true\n'
                     f'    {quoted_cim} --volume "$target_mount" --nointeraction{additional_args}\n'
                     "fi\n"
                 )
@@ -333,6 +364,8 @@ class InstallerCreation():
                 script.write(
                     "#!/bin/bash\n"
                     f"if {partition_cmd}; then\n"
+                    "    /usr/bin/mdutil -i off /Volumes/OCLP-Installer >/dev/null 2>&1 || true\n"
+                    "    /usr/bin/touch /Volumes/OCLP-Installer/.metadata_never_index >/dev/null 2>&1 || true\n"
                     f"    {shlex.quote(createinstallmedia_path)} --volume /Volumes/OCLP-Installer --nointeraction{additional_args}\n"
                     "fi\n"
                 )
@@ -340,6 +373,8 @@ class InstallerCreation():
                 script.write(f'''#!/bin/bash
 erase_disk='/usr/sbin/diskutil eraseDisk HFS+ OCLP-Installer {disk}'
 if $erase_disk; then
+    /usr/bin/mdutil -i off /Volumes/OCLP-Installer >/dev/null 2>&1 || true
+    /usr/bin/touch /Volumes/OCLP-Installer/.metadata_never_index >/dev/null 2>&1 || true
     "{createinstallmedia_path}" --volume /Volumes/OCLP-Installer --nointeraction{additional_args}
 fi
             ''')

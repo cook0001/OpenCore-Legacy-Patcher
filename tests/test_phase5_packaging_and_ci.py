@@ -25,15 +25,16 @@ class _AutoWxModule(types.ModuleType):
         self.Dialog = type("Dialog", (), {})
         self.CheckBox = type("CheckBox", (), {})
         self.Event = object
-        self.YES = 1
-        self.NO = 2
+        self.YES = 2
+        self.NO = 8
         self.OK = 4
         self.CANCEL = 16
         self.ID_YES = 5103
         self.ID_NO = 5104
+        self.ID_OK = 5100
         self.ID_CANCEL = 5101
-        self.YES_NO = 1
-        self.NO_DEFAULT = 2
+        self.YES_NO = 10
+        self.NO_DEFAULT = 128
         self.ICON_WARNING = 4
         self.ICON_QUESTION = 8
         self.ICON_INFORMATION = 16
@@ -45,6 +46,8 @@ class _AutoWxModule(types.ModuleType):
         self.RESIZE_BORDER = 0
         self.MAXIMIZE_BOX = 0
         self.MessageBox = lambda *a, **kw: self.NO
+        self.CallAfter = lambda fn, *a, **kw: fn(*a, **kw)
+        self.Yield = lambda *a, **kw: None
 
     def __getattr__(self, item: str):
         return type(item, (), {})
@@ -1035,18 +1038,17 @@ class Phase5PackagingAndCITests(unittest.TestCase):
 
                 seen_paths = []
 
-                def _fake_install(_self, path):
+                def _fake_install(_self, path, on_progress=None, on_phase=None):
                     seen_paths.append(Path(path))
                     return True
 
                 with (
                     mock.patch.object(gui_macos_installer_download.gui_support, "IndeterminateProgressPanel", return_value=mock.Mock()),
-                    mock.patch.object(gui_macos_installer_download.gui_support, "wait_for_thread", side_effect=lambda t: t.join()),
                     mock.patch.object(gui_macos_installer_download.macos_installer_handler.InstallerCreation, "install_macOS_installer", _fake_install),
                 ):
                     panel._validate_and_extract("abc", "abc")
 
-                self.assertEqual(seen_paths, [dl_dir])
+                self.assertEqual(seen_paths, [pkg_file])
                 self.assertFalse(pkg_file.exists())
 
     def test_gui_callafter_guards_deleted_widgets_and_dedupes_download_progress(self):
@@ -1092,9 +1094,9 @@ class Phase5PackagingAndCITests(unittest.TestCase):
             deleting_text = _FakeWidget(alive=True, deleting=True)
             dead_text = _FakeWidget(alive=False, deleting=False)
 
-            gui_support.ThreadHandler(live_text)._append_text("hello\n")
-            gui_support.ThreadHandler(deleting_text)._append_text("skip\n")
-            gui_support.ThreadHandler(dead_text)._append_text("skip\n")
+            gui_support.ThreadHandler(live_text)._append_safe(live_text, "hello\n")
+            gui_support.ThreadHandler(deleting_text)._append_safe(deleting_text, "skip\n")
+            gui_support.ThreadHandler(dead_text)._append_safe(dead_text, "skip\n")
             self.assertEqual(live_text.appended, ["hello\n"])
             self.assertEqual(deleting_text.appended, [])
             self.assertEqual(dead_text.appended, [])
@@ -1104,16 +1106,16 @@ class Phase5PackagingAndCITests(unittest.TestCase):
             cb_live = gui_support.GaugePulseCallback.__new__(gui_support.GaugePulseCallback)
             cb_live.pulse_thread_active = True
             cb_live.gauge = live_gauge
-            cb_live._apply_gauge_value(42)
+            cb_live._set_value_safe(42)
             self.assertEqual(live_gauge.values, [42])
 
             cb_dead = gui_support.GaugePulseCallback.__new__(gui_support.GaugePulseCallback)
             cb_dead.pulse_thread_active = True
             cb_dead.gauge = dead_gauge
-            cb_dead._apply_gauge_value(42)
+            cb_dead._set_value_safe(42)
             self.assertEqual(dead_gauge.values, [])
 
-            # DownloadPanel deduplicates repeated integer percentage SetValue calls
+            # DownloadPanel deduplicates repeated scaled percentage SetValue calls
             panel = gui_download.DownloadPanel.__new__(gui_download.DownloadPanel)
             panel.constants = constants.Constants()
             panel.constants.thread_sleep_interval = 0
@@ -1124,7 +1126,7 @@ class Phase5PackagingAndCITests(unittest.TestCase):
             panel.amount_label = mock.Mock()
 
             polls = iter([True, True, True, False])
-            pcts = iter([25.1, 25.4, 26.0])
+            pcts = iter([25.1, 25.12, 26.0])
             dl_obj = mock.Mock()
             dl_obj.is_active.side_effect = lambda: next(polls)
             dl_obj.get_percent.side_effect = lambda: next(pcts)
@@ -1138,7 +1140,7 @@ class Phase5PackagingAndCITests(unittest.TestCase):
             self.assertTrue(panel.run())
             self.assertEqual(
                 [call.args[0] for call in panel.progress_bar.SetValue.call_args_list],
-                [25, 26],
+                [251, 260],
             )
 
 

@@ -275,18 +275,26 @@ class InstallOCPanel(wx.Panel):
                     "Success",
                     wx.YES_NO | wx.YES_DEFAULT,
                 )
-                if dlg.ShowModal() == wx.ID_YES:
-                    self.app.navigate("sys_patch_display")
+                try:
+                    proceed_patch = dlg.ShowModal() == wx.ID_YES
+                finally:
+                    dlg.Destroy()
+                if proceed_patch:
+                    wx.CallAfter(self.app.navigate, "sys_patch_display")
                 return
 
             if not self.constants.custom_model:
                 gui_support.RestartHost(self.app).restart(message=gui_strings.INSTALL_OC["reboot_msg"])
             else:
-                wx.MessageDialog(
+                dlg = wx.MessageDialog(
                     self.app,
                     gui_strings.INSTALL_OC["eject_msg"].format(model=self.constants.custom_model),
                     "Success",
                     wx.OK,
-                ).ShowModal()
+                )
+                try:
+                    dlg.ShowModal()
+                finally:
+                    dlg.Destroy()
         elif self.constants.update_stage != gui_support.AutoUpdateStages.INACTIVE:
             self.constants.update_stage = gui_support.AutoUpdateStages.FINISHED

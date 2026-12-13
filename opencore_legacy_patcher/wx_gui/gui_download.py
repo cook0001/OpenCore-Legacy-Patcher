@@ -47,19 +47,19 @@ class DownloadPanel(wx.Panel):
         bmp = wx.Bitmap(icon_path, wx.BITMAP_TYPE_ICON).ConvertToImage().Rescale(84, 84, wx.IMAGE_QUALITY_HIGH)
         sizer.Add(wx.StaticBitmap(self, bitmap=wx.Bitmap(bmp)), 0, wx.ALIGN_CENTER_HORIZONTAL | wx.BOTTOM, 14)
 
-        self.progress_bar = wx.Gauge(self, range=100, size=(380, 22), style=wx.GA_SMOOTH | wx.GA_PROGRESS)
+        self.progress_bar = wx.Gauge(self, range=1000, size=(420, 22), style=wx.GA_SMOOTH | wx.GA_PROGRESS)
         sizer.Add(self.progress_bar, 0, wx.ALIGN_CENTER_HORIZONTAL | wx.BOTTOM, 10)
 
         self.amount_label = wx.StaticText(
             self,
             label=gui_strings.DOWNLOAD["preparing"],
-            size=(480, -1),
+            size=(560, -1),
             style=wx.ALIGN_CENTER_HORIZONTAL | wx.ST_NO_AUTORESIZE,
         )
         self.amount_label.SetFont(gui_support.font_factory(13, wx.FONTWEIGHT_NORMAL))
         sizer.Add(self.amount_label, 0, wx.ALIGN_CENTER_HORIZONTAL | wx.BOTTOM, 18)
 
-        self.cancel_button = wx.Button(self, label=gui_strings.NAV["cancel"], size=(120, 30))
+        self.cancel_button = wx.Button(self, label=gui_strings.NAV["cancel"], size=(130, 30))
         self.cancel_button.SetFont(gui_support.font_factory(13, wx.FONTWEIGHT_NORMAL))
         self.cancel_button.Bind(wx.EVT_BUTTON, lambda event: self.terminate_download())
         sizer.Add(self.cancel_button, 0, wx.ALIGN_CENTER_HORIZONTAL)
@@ -76,27 +76,33 @@ class DownloadPanel(wx.Panel):
         try:
             self.download_obj.download()
             last_label = ""
-            last_pct = None
+            last_gauge_val = None
             while self.download_obj.is_active():
-                pct = round(self.download_obj.get_percent())
-                if pct == -1:
-                    amount_str = (
-                        f"{utilities.human_fmt(self.download_obj.downloaded_file_size)} downloaded "
-                        f"({utilities.human_fmt(self.download_obj.get_speed())}/s)"
-                    )
-                    self.progress_bar.Pulse()
-                    last_pct = None
+                if self.user_cancelled:
+                    amount_str = "Cancelling download..."
                 else:
-                    amount_str = (
-                        f"{utilities.seconds_to_readable_time(self.download_obj.get_time_remaining())} left - "
-                        f"{utilities.human_fmt(self.download_obj.downloaded_file_size)} of "
-                        f"{utilities.human_fmt(self.download_obj.total_file_size)} "
-                        f"({utilities.human_fmt(self.download_obj.get_speed())}/s)"
-                    )
-                    clamped = max(1, min(int(pct), 100))
-                    if clamped != last_pct:
-                        last_pct = clamped
-                        self.progress_bar.SetValue(clamped)
+                    pct = self.download_obj.get_percent()
+                    if pct < 0:
+                        amount_str = (
+                            f"{utilities.human_fmt(self.download_obj.downloaded_file_size)} downloaded "
+                            f"({utilities.human_fmt(self.download_obj.get_speed())}/s)"
+                        )
+                        self.progress_bar.Pulse()
+                        last_gauge_val = None
+                    else:
+                        clamped_pct = max(0.0, min(pct, 100.0))
+                        eta = utilities.seconds_to_readable_time(self.download_obj.get_time_remaining())
+                        amount_str = (
+                            f"{clamped_pct:.1f}% — "
+                            f"{utilities.human_fmt(self.download_obj.downloaded_file_size)} / "
+                            f"{utilities.human_fmt(self.download_obj.total_file_size)} "
+                            f"({utilities.human_fmt(self.download_obj.get_speed())}/s) — "
+                            f"ETA: {eta}"
+                        )
+                        gauge_val = max(1, min(int(round(clamped_pct * 10)), 1000))
+                        if gauge_val != last_gauge_val:
+                            last_gauge_val = gauge_val
+                            self.progress_bar.SetValue(gauge_val)
 
                 if amount_str != last_label:
                     last_label = amount_str
@@ -110,6 +116,7 @@ class DownloadPanel(wx.Panel):
                     gui_strings.DOWNLOAD["failed_msg"].format(error=self.download_obj.error_msg),
                     "Error",
                     wx.OK | wx.ICON_ERROR,
+                    parent=self.app,
                 )
             return self.download_obj.download_complete is True
         finally:
@@ -117,11 +124,17 @@ class DownloadPanel(wx.Panel):
                 self.app.set_busy(False)
 
     def terminate_download(self) -> None:
+        if self.user_cancelled:
+            return
         if wx.MessageBox(
             gui_strings.DOWNLOAD["cancel_msg"],
             gui_strings.DOWNLOAD["cancel_title"],
             wx.YES_NO | wx.ICON_QUESTION | wx.NO_DEFAULT,
+            parent=self.app,
         ) == wx.YES:
             logging.info("User cancelled download")
             self.user_cancelled = True
+            self.cancel_button.Disable()
+            self.cancel_button.SetLabel("Cancelling...")
+            self.amount_label.SetLabel("Cancelling download...")
             self.download_obj.stop()

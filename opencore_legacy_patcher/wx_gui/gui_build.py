@@ -58,12 +58,16 @@ class BuildPanel(wx.Panel):
         self.log_panel.finish(enable_primary=self.build_successful)
 
         if self.build_successful is False:
-            wx.MessageDialog(
+            err_dlg = wx.MessageDialog(
                 self.app,
                 gui_strings.BUILD["error_msg"],
                 gui_strings.BUILD["error_title"],
                 wx.OK | wx.ICON_ERROR,
-            ).ShowModal()
+            )
+            try:
+                err_dlg.ShowModal()
+            finally:
+                err_dlg.Destroy()
             return
 
         dlg = wx.MessageDialog(
@@ -73,8 +77,12 @@ class BuildPanel(wx.Panel):
             wx.YES_NO | wx.ICON_QUESTION,
         )
         dlg.SetYesNoLabels(gui_strings.BUILD["install_now"], gui_strings.BUILD["view_log"])
-        if dlg.ShowModal() == wx.ID_YES:
-            self.app.navigate("install_oc")
+        try:
+            choice = dlg.ShowModal()
+        finally:
+            dlg.Destroy()
+        if choice == wx.ID_YES:
+            wx.CallAfter(self.app.navigate, "install_oc")
 
     def _build(self) -> None:
         import copy

@@ -11,6 +11,9 @@ NAV = {
     "close": "Close",
     "cancel": "Cancel",
     "refresh": "Refresh",
+    "copy_log": "Copy Log",
+    "copied_log": "Copied!",
+    "reveal_log": "Reveal Log",
 }
 
 MAIN_MENU = {
@@ -44,6 +47,10 @@ MAIN_MENU = {
     "download_install": "Download and Install",
     "update_badge": "Update Available: v{version}",
     "check_updates_menu": "&Check for Updates...",
+    "settings_menu": "&Settings...\tCtrl+,",
+    "reveal_log_menu": "&Reveal Log File\tCtrl+L",
+    "quit_menu": "&Quit OpenCore Legacy Patcher\tCtrl+Q",
+    "settings_busy_msg": "Cannot open Settings while {reason} is in progress.",
     "up_to_date_title": "No Updates Available",
     "up_to_date_msg": "OpenCore Legacy Patcher {version} is up to date.",
     "special_build_update_msg": "Special builds ({version}) do not receive automatic updates.",
@@ -162,9 +169,18 @@ INSTALLER = {
     "copied_msg": "Download link copied to clipboard.",
     "show_older": "Show Older / Beta Versions",
     "extracting_title": "Extracting macOS Installer",
-    "extracting_desc": "Extracting InstallAssistant.pkg... This may take a few minutes.",
+    "extracting_desc": "Extracting InstallAssistant.pkg... This may take several minutes.",
     "extract_ok": "Successfully extracted macOS installer.",
     "extract_fail": "Failed to extract macOS installer.",
+    "cancel_after_step1": "Cancel After Step 1",
+    "cancel_after_step1_pending": "Will Cancel After Step 1",
+    "cancel_step1_msg": (
+        "Flashing the macOS installer runs as root via Apple's createinstallmedia tool and cannot be aborted mid-write without leaving the USB drive partially erased.\n\n"
+        "Cancel automatically after Step 1 finishes (skipping autopatching assets and validation)?"
+    ),
+    "cancel_step23_msg": "Are you sure you want to cancel installer preparation?\n\nAny in-progress download, copy, or validation will stop immediately.",
+    "cancelled_title": "Installer Creation Cancelled",
+    "cancelled_msg": "Installer preparation was cancelled before completion.",
     "flash_prompt_title": "Create macOS Installer?",
     "flash_prompt_msg": "Finished extracting the installer. Would you like to flash it to a USB drive now?",
     "fetching_local": "Scanning /Applications for macOS installers...",

@@ -16,7 +16,7 @@ from typing import Optional
 
 from .. import constants
 from ..wx_gui import gui_support
-from ..support import network_handler, updates, subprocess_wrapper
+from ..support import network_handler, updates, subprocess_wrapper, utilities
 
 
 class UpdatePanel(wx.Panel):
@@ -29,7 +29,7 @@ class UpdatePanel(wx.Panel):
         logging.info("Initializing Update Panel")
         self.app = app
         self.constants = global_constants
-        self.update_staging_dir = self.constants.download_path / "update_staging"
+        self.update_staging_dir = self.constants.staging_path / "update_staging"
         self.downloaded_file_path: Optional[Path] = None
         self.pkg_download_path: Optional[Path] = None
         self._step_notice: Optional[tuple] = None
@@ -93,7 +93,7 @@ class UpdatePanel(wx.Panel):
                 self.version_label = str(info["Version"])
                 self.url = info["Link"]
             else:
-                wx.MessageBox("Failed to retrieve update information.", "Critical Error", wx.OK | wx.ICON_ERROR)
+                wx.MessageBox("Failed to retrieve update information.", "Critical Error", wx.OK | wx.ICON_ERROR, parent=self.app)
                 self.app.go_home()
                 return
 
@@ -139,17 +139,48 @@ class UpdatePanel(wx.Panel):
                 prog.stop()
                 if self._step_notice:
                     title, message, style = self._step_notice
-                    wx.MessageBox(message, title, style)
+                    wx.MessageBox(message, title, style, parent=self.app)
                 should_return_home = True
                 return
 
             prog.set_message("Installing update...")
             self._step_notice = None
-            if not self._run_bg(self._install_update):
+            inst_tracker = utilities.ProgressTracker(total=100.0)
+            inst_state = {"percent": -1.0, "phase": "Installing update...", "ok": False}
+
+            def _on_inst_line(line: str) -> None:
+                pct, phase = utilities.parse_installer_progress_line(line)
+                if pct is not None:
+                    inst_tracker.update(pct)
+                    inst_state["percent"] = pct
+                if phase:
+                    inst_state["phase"] = phase
+
+            def _install_worker() -> None:
+                inst_state["ok"] = self._install_update(on_line=_on_inst_line)
+
+            inst_thread = threading.Thread(target=_install_worker)
+            inst_thread.start()
+            last_phase = ""
+            last_pct_bucket = -1
+            while inst_thread.is_alive():
+                if inst_state["phase"] != last_phase:
+                    last_phase = inst_state["phase"]
+                    prog.set_message(last_phase)
+                cur_pct = inst_state["percent"]
+                if cur_pct >= 0.0:
+                    bucket = int(round(cur_pct * 10))
+                    if bucket != last_pct_bucket:
+                        last_pct_bucket = bucket
+                        prog.set_progress(cur_pct, eta_text=inst_tracker.eta_text())
+                wx.Yield()
+                inst_thread.join(timeout=self.constants.thread_sleep_interval)
+
+            if not inst_state["ok"]:
                 prog.stop()
                 if self._step_notice:
                     title, message, style = self._step_notice
-                    wx.MessageBox(message, title, style)
+                    wx.MessageBox(message, title, style, parent=self.app)
                 should_return_home = True
                 return
 
@@ -199,14 +230,24 @@ class UpdatePanel(wx.Panel):
             return False
         return True
 
-    def _install_update(self) -> bool:
+    def _install_update(self, on_line=None) -> bool:
         if self.pkg_download_path is None or not self.pkg_download_path.is_file():
             self._step_notice = ("Critical Error!", "Update installer package is missing.", wx.OK | wx.ICON_ERROR)
             return False
 
         logging.info(f"Installing update: {self.pkg_download_path}")
-        result = subprocess_wrapper.run_as_root(["/usr/sbin/installer", "-pkg", str(self.pkg_download_path), "-target", "/"], capture_output=True)
-        stderr_text = result.stderr.decode("utf-8", errors="replace")
+        if on_line is not None:
+            result = subprocess_wrapper.run_as_root_streaming(
+                ["/usr/sbin/installer", "-verboseR", "-pkg", str(self.pkg_download_path), "-target", "/"],
+                on_line=on_line,
+            )
+        else:
+            result = subprocess_wrapper.run_as_root(
+                ["/usr/sbin/installer", "-pkg", str(self.pkg_download_path), "-target", "/"],
+                capture_output=True,
+            )
+        raw_stderr = result.stderr or ""
+        stderr_text = raw_stderr.decode("utf-8", errors="replace") if isinstance(raw_stderr, bytes) else str(raw_stderr)
         if result.returncode != 0:
             if "User cancelled" in stderr_text:
                 logging.info("User cancelled update")

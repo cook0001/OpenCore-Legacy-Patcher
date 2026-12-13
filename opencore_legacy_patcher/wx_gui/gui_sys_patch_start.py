@@ -12,7 +12,7 @@ import subprocess
 
 from .. import constants
 from ..datasets import os_data
-from ..support import kdk_handler, metallib_handler
+from ..support import kdk_handler, metallib_handler, utilities
 from ..sys_patch import sys_patch
 from ..sys_patch.patchsets import HardwarePatchsetDetection, HardwarePatchsetSettings
 from ..wx_gui import gui_support, gui_strings
@@ -83,8 +83,9 @@ class SysPatchStartPanel(wx.Panel):
         thread.start()
         gui_support.wait_for_thread(thread)
 
-        if self.kdk_obj.success is False:
-            wx.MessageBox(f"KDK download failed: {self.kdk_obj.error_msg}", "Error", wx.OK | wx.ICON_ERROR)
+        if self.kdk_obj is None or self.kdk_obj.success is False:
+            error_msg = self.kdk_obj.error_msg if self.kdk_obj else "Unknown error"
+            wx.MessageBox(f"KDK download failed: {error_msg}", "Error", wx.OK | wx.ICON_ERROR, parent=self.app)
             return False
 
         kdk_download_obj = self.kdk_obj.retrieve_download()
@@ -101,11 +102,47 @@ class SysPatchStartPanel(wx.Panel):
             message="Checking KDK disk image integrity...",
         )
         self._set_step(val_panel)
-        wx.Yield()
 
-        if self.kdk_obj.validate_kdk_checksum() is False:
+        val_tracker = utilities.ProgressTracker(total=100.0)
+        val_state = {"percent": -1.0, "message": "Checking KDK disk image integrity...", "ok": False}
+
+        def _on_kdk_val_progress(pct: float) -> None:
+            val_tracker.update(pct)
+            val_state["percent"] = pct
+
+        def _on_kdk_val_message(msg: str) -> None:
+            val_state["message"] = msg
+
+        def _validate() -> None:
+            val_state["ok"] = self.kdk_obj.validate_kdk_checksum(
+                on_progress=_on_kdk_val_progress,
+                on_message=_on_kdk_val_message,
+            )
+
+        val_thread = threading.Thread(target=_validate)
+        val_thread.start()
+        last_msg = ""
+        last_pct_bucket = -1
+        while val_thread.is_alive():
+            if val_state["message"] != last_msg:
+                last_msg = val_state["message"]
+                val_panel.set_message(last_msg)
+            cur_pct = val_state["percent"]
+            if cur_pct >= 0.0:
+                bucket = int(round(cur_pct * 10))
+                if bucket != last_pct_bucket:
+                    last_pct_bucket = bucket
+                    val_panel.set_progress(cur_pct, eta_text=val_tracker.eta_text())
+            wx.Yield()
+            val_thread.join(timeout=self.constants.thread_sleep_interval)
+
+        if val_state["ok"] is False:
             logging.error(f"KDK checksum validation failed: {self.kdk_obj.error_msg}")
-            wx.MessageDialog(self.app, f"KDK checksum validation failed: {self.kdk_obj.error_msg}", "Error", wx.OK | wx.ICON_ERROR).ShowModal()
+            dlg = wx.MessageDialog(self.app, f"KDK checksum validation failed: {self.kdk_obj.error_msg}", "Error", wx.OK | wx.ICON_ERROR)
+            try:
+                dlg.ShowModal()
+            finally:
+                dlg.Destroy()
             return False
 
         logging.info("KDK download complete")
@@ -134,8 +171,9 @@ class SysPatchStartPanel(wx.Panel):
         thread.start()
         gui_support.wait_for_thread(thread)
 
-        if self.metallib_obj.success is False:
-            wx.MessageBox(f"Metallib download failed: {self.metallib_obj.error_msg}", "Error", wx.OK | wx.ICON_ERROR)
+        if self.metallib_obj is None or self.metallib_obj.success is False:
+            error_msg = self.metallib_obj.error_msg if self.metallib_obj else "Unknown error"
+            wx.MessageBox(f"Metallib download failed: {error_msg}", "Error", wx.OK | wx.ICON_ERROR, parent=self.app)
             return False
 
         dl_obj = self.metallib_obj.retrieve_download()
@@ -154,16 +192,41 @@ class SysPatchStartPanel(wx.Panel):
         self._set_step(inst_panel)
 
         self.metallib_result = False
+        inst_tracker = utilities.ProgressTracker(total=100.0)
+        inst_state = {"percent": -1.0, "phase": "Installing MetallibSupportPkg PKG..."}
+
+        def _on_inst_progress(pct: float) -> None:
+            inst_tracker.update(pct)
+            inst_state["percent"] = pct
+
+        def _on_inst_phase(phase: str) -> None:
+            inst_state["phase"] = phase
 
         def _install():
-            self.metallib_result = self.metallib_obj.install_metallib()
+            self.metallib_result = self.metallib_obj.install_metallib(
+                on_progress=_on_inst_progress,
+                on_phase=_on_inst_phase,
+            )
 
         thread = threading.Thread(target=_install)
         thread.start()
-        gui_support.wait_for_thread(thread)
+        last_phase = ""
+        last_pct_bucket = -1
+        while thread.is_alive():
+            if inst_state["phase"] != last_phase:
+                last_phase = inst_state["phase"]
+                inst_panel.set_message(last_phase)
+            cur_pct = inst_state["percent"]
+            if cur_pct >= 0.0:
+                bucket = int(round(cur_pct * 10))
+                if bucket != last_pct_bucket:
+                    last_pct_bucket = bucket
+                    inst_panel.set_progress(cur_pct, eta_text=inst_tracker.eta_text())
+            wx.Yield()
+            thread.join(timeout=self.constants.thread_sleep_interval)
 
         if self.metallib_result is False:
-            wx.MessageBox(f"Metallib installation failed: {self.metallib_obj.error_msg}", "Error", wx.OK | wx.ICON_ERROR)
+            wx.MessageBox(f"Metallib installation failed: {self.metallib_obj.error_msg}", "Error", wx.OK | wx.ICON_ERROR, parent=self.app)
             return False
 
         logging.info("Metallib installation complete")
@@ -328,7 +391,11 @@ class SysPatchStartPanel(wx.Panel):
             wx.YES_NO | wx.ICON_INFORMATION,
         )
         dlg.SetYesNoLabels("Open System Preferences", "Ignore")
-        if dlg.ShowModal() == wx.ID_YES:
+        try:
+            open_prefs = dlg.ShowModal() == wx.ID_YES
+        finally:
+            dlg.Destroy()
+        if open_prefs:
             output = subprocess.run(
                 [
                     "/usr/bin/osascript", "-e",

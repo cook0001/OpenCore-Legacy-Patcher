@@ -193,3 +193,85 @@ class CheckBinaryUpdates:
                 return self.latest_details
 
         return None
+
+
+def _pick_release_asset_url(release: dict, preferred_names: tuple[str, ...]) -> Optional[str]:
+    if not isinstance(release, dict) or release.get("draft") is True:
+        return None
+    assets_by_name = {}
+    for asset in release.get("assets") or []:
+        if isinstance(asset, dict) and asset.get("name") and asset.get("browser_download_url"):
+            assets_by_name[asset["name"]] = asset["browser_download_url"]
+    for name in preferred_names:
+        if name in assets_by_name:
+            return assets_by_name[name]
+    return None
+
+
+def resolve_autopkg_assets_url(
+    global_constants: constants.Constants,
+    prefer_ocpbp: bool = False,
+) -> Optional[str]:
+    """
+    Resolve a reachable AutoPkg-Assets.pkg download URL in priority order:
+      1. Exact tag / release URL configured on constants
+      2. Nightly workflow artifact URL (nightly.link)
+      3. GitHub Releases API: latest stable release, then newest non-draft release
+         (including prereleases) carrying the requested asset.
+    """
+    if prefer_ocpbp:
+        direct_candidates = [
+            global_constants.installer_pkg_url_ocpbp,
+            global_constants.installer_pkg_url,
+            global_constants.installer_pkg_url_ocpbp_nightly,
+            global_constants.installer_pkg_url_nightly,
+        ]
+        preferred_names = ("AutoPkg-Assets-OCPBP.pkg", "AutoPkg-Assets.pkg")
+    else:
+        direct_candidates = [
+            global_constants.installer_pkg_url,
+            global_constants.installer_pkg_url_nightly,
+        ]
+        preferred_names = ("AutoPkg-Assets.pkg",)
+
+    for candidate in direct_candidates:
+        if candidate and network_handler.NetworkUtilities(candidate).validate_link():
+            logging.info(f"Resolved AutoPkg-Assets URL directly: {candidate}")
+            return candidate
+
+    net = network_handler.NetworkUtilities()
+
+    latest_api = getattr(global_constants, "repo_releases_api", REPO_LATEST_RELEASE_URL)
+    latest_resp = net.get(latest_api)
+    if latest_resp is not None and getattr(latest_resp, "status_code", None) == 200:
+        try:
+            latest_data = latest_resp.json()
+            url = _pick_release_asset_url(latest_data, preferred_names)
+            if url:
+                logging.info(f"Resolved AutoPkg-Assets URL from latest release ({latest_data.get('tag_name')}): {url}")
+                return url
+        except (ValueError, requests.exceptions.RequestException):
+            pass
+
+    list_api = getattr(
+        global_constants,
+        "repo_releases_list_api",
+        f"https://api.github.com/repos/{global_constants.repo_slug}/releases?per_page=10",
+    )
+    list_resp = net.get(list_api)
+    if list_resp is not None and getattr(list_resp, "status_code", None) == 200:
+        try:
+            releases = list_resp.json()
+        except (ValueError, requests.exceptions.RequestException):
+            releases = []
+        if isinstance(releases, list):
+            for target_name in preferred_names:
+                for release in releases:
+                    if not isinstance(release, dict) or release.get("draft") is True:
+                        continue
+                    url = _pick_release_asset_url(release, (target_name,))
+                    if url:
+                        logging.info(f"Resolved AutoPkg-Assets URL from release {release.get('tag_name')}: {url}")
+                        return url
+
+    return None

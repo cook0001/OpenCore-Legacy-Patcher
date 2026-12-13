@@ -157,7 +157,11 @@ class macOSInstallerCatalogPanel(wx.Panel):
                 self.list.SetItem(index, 4, item["PostDate"].strftime("%x"))
         else:
             logging.error("No installers found from AppleDB")
-            wx.MessageDialog(self.app, "Failed to fetch installers from AppleDB", "Error", wx.OK | wx.ICON_ERROR).ShowModal()
+            dlg = wx.MessageDialog(self.app, "Failed to fetch installers from AppleDB", "Error", wx.OK | wx.ICON_ERROR)
+            try:
+                dlg.ShowModal()
+            finally:
+                dlg.Destroy()
 
         if not show_full:
             self.list.Select(-1)
@@ -208,7 +212,11 @@ class macOSInstallerCatalogPanel(wx.Panel):
             clipboard.Open()
         clipboard.SetData(wx.TextDataObject(installers[selected_item]["InstallAssistant"]["URL"]))
         clipboard.Close()
-        wx.MessageDialog(self.app, gui_strings.INSTALLER["copied_msg"], "", wx.OK | wx.ICON_INFORMATION).ShowModal()
+        dlg = wx.MessageDialog(self.app, gui_strings.INSTALLER["copied_msg"], "", wx.OK | wx.ICON_INFORMATION)
+        try:
+            dlg.ShowModal()
+        finally:
+            dlg.Destroy()
 
     def _on_download_installer(self, installers: list) -> None:
         selected_item = self.list.GetFirstSelected()
@@ -234,7 +242,10 @@ class macOSInstallerCatalogPanel(wx.Panel):
                 wx.YES_NO | wx.CANCEL | wx.ICON_WARNING,
             )
             dlg.SetYesNoCancelLabels("View GitHub Issue", "Download Anyways", "Cancel")
-            res = dlg.ShowModal()
+            try:
+                res = dlg.ShowModal()
+            finally:
+                dlg.Destroy()
             if res == wx.ID_CANCEL:
                 return
             if res == wx.ID_YES:
@@ -268,18 +279,23 @@ class macOSInstallerCatalogPanel(wx.Panel):
         needed_space = selected["InstallAssistant"]["Size"] * 2
         if host_space < needed_space:
             logging.error(f"Insufficient space: {utilities.human_fmt(host_space)} available vs {utilities.human_fmt(needed_space)} required")
-            wx.MessageDialog(
+            dlg = wx.MessageDialog(
                 self.app,
                 f"Not enough free space to download and extract this installer.\n\n{utilities.human_fmt(host_space)} available vs {utilities.human_fmt(needed_space)} required.",
                 "Insufficient Space",
                 wx.OK | wx.ICON_WARNING,
-            ).ShowModal()
+            )
+            try:
+                dlg.ShowModal()
+            finally:
+                dlg.Destroy()
             return
 
         expected_checksum, checksum_algo = self.catalog_products.checksum_for_product(selected)
+        staging_pkg = self.constants.install_assistant_path
         download_obj = network_handler.DownloadObject(
             selected["InstallAssistant"]["URL"],
-            self.constants.download_path / "InstallAssistant.pkg",
+            staging_pkg,
             checksum_algo=checksum_algo,
         )
         icon = self.constants.icons_path[self._macos_version_to_icon(selected["InstallAssistant"]["XNUMajor"])]
@@ -292,57 +308,88 @@ class macOSInstallerCatalogPanel(wx.Panel):
             self.app.go_home()
             return
 
-        self._validate_and_extract(expected_checksum, download_obj.checksum)
+        self._validate_and_extract(expected_checksum, download_obj.checksum, staging_pkg)
 
-    def _validate_and_extract(self, expected_checksum: str, calculated_checksum: str) -> None:
+    def _validate_and_extract(self, expected_checksum: str, calculated_checksum: str, pkg_path=None) -> None:
         if expected_checksum != calculated_checksum:
             logging.error(f"Checksum validation failed: Expected {expected_checksum}, got {calculated_checksum}")
             wx.MessageBox(
                 "Checksum validation failed!\n\nThis generally happens when downloading on unstable connections.\n\nPlease try downloading again on a stable connection.",
                 "Corrupted Installer!",
                 wx.OK | wx.ICON_ERROR,
+                parent=self.app,
             )
             self.app.go_home()
             return
 
         logging.info("macOS installer validated")
+        target_pkg = pkg_path or self.constants.install_assistant_path
         self.app.set_busy(True, "extracting macOS installer")
         try:
-            self._set_step(
-                gui_support.IndeterminateProgressPanel(
-                    self,
-                    self.constants,
-                    gui_strings.INSTALLER["extracting_title"],
-                    message=gui_strings.INSTALLER["extracting_desc"],
-                )
+            prog = gui_support.IndeterminateProgressPanel(
+                self,
+                self.constants,
+                gui_strings.INSTALLER["extracting_title"],
+                message=gui_strings.INSTALLER["extracting_desc"],
             )
+            self._set_step(prog)
             self.extract_result = False
+            tracker = utilities.ProgressTracker(total=100.0)
+            state = {"percent": -1.0, "phase": gui_strings.INSTALLER["extracting_desc"]}
+
+            def _on_progress(pct: float) -> None:
+                tracker.update(pct)
+                state["percent"] = pct
+
+            def _on_phase(phase: str) -> None:
+                state["phase"] = phase
 
             def _extract():
-                self.extract_result = macos_installer_handler.InstallerCreation().install_macOS_installer(self.constants.download_path)
+                self.extract_result = macos_installer_handler.InstallerCreation().install_macOS_installer(
+                    target_pkg,
+                    on_progress=_on_progress,
+                    on_phase=_on_phase,
+                )
 
             thread = threading.Thread(target=_extract)
             thread.start()
-            gui_support.wait_for_thread(thread)
+            last_phase = ""
+            last_pct_bucket = -1
+            while thread.is_alive():
+                cur_phase = state["phase"]
+                if cur_phase != last_phase:
+                    last_phase = cur_phase
+                    prog.set_message(cur_phase)
+                cur_pct = state["percent"]
+                if cur_pct >= 0.0:
+                    bucket = int(round(cur_pct * 10))
+                    if bucket != last_pct_bucket:
+                        last_pct_bucket = bucket
+                        prog.set_progress(cur_pct, eta_text=tracker.eta_text())
+                wx.Yield()
+                thread.join(timeout=self.constants.thread_sleep_interval)
+
+            if self.extract_result:
+                prog.set_progress(100.0, detail="Extraction complete")
+                try:
+                    target_pkg.unlink(missing_ok=True)
+                except OSError:
+                    pass
         finally:
             self.app.set_busy(False)
 
         if self.extract_result is False:
-            wx.MessageBox(gui_strings.INSTALLER["extract_fail"], "Error", wx.OK | wx.ICON_ERROR)
+            wx.MessageBox(gui_strings.INSTALLER["extract_fail"], "Error", wx.OK | wx.ICON_ERROR, parent=self.app)
             self.app.go_home()
             return
-
-        try:
-            (self.constants.download_path / "InstallAssistant.pkg").unlink(missing_ok=True)
-        except OSError:
-            pass
 
         answer = wx.MessageBox(
             gui_strings.INSTALLER["flash_prompt_msg"],
             gui_strings.INSTALLER["flash_prompt_title"],
             wx.YES_NO | wx.ICON_QUESTION,
+            parent=self.app,
         )
         if answer == wx.YES:
-            self.app.navigate("installer_flash")
+            wx.CallAfter(self.app.navigate, "installer_flash")
         else:
-            self.app.go_home()
+            wx.CallAfter(self.app.go_home)

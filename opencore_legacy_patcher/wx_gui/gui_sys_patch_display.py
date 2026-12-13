@@ -6,6 +6,7 @@ import wx
 import logging
 import plistlib
 import threading
+import traceback
 
 from pathlib import Path
 from typing import Optional
@@ -55,9 +56,12 @@ class SysPatchDisplayPanel(wx.Panel):
 
         def _fetch():
             nonlocal patches, patchset
-            detection = HardwarePatchsetDetection(constants=self.constants)
-            patches = detection.device_properties
-            patchset = detection.patches
+            try:
+                detection = HardwarePatchsetDetection(constants=self.constants)
+                patches = detection.device_properties
+                patchset = detection.patches
+            except Exception:
+                logging.error("Failed to detect applicable root patches:\n%s", traceback.format_exc())
 
         thread = threading.Thread(target=_fetch)
         thread.start()
@@ -69,7 +73,7 @@ class SysPatchDisplayPanel(wx.Panel):
             gui_support.RestartHost(self.app).restart(message=gui_strings.SYS_PATCH["no_new_reboot"])
 
     def _render_summary(self, patches: dict, patchset: Optional[dict] = None) -> None:
-        can_unpatch = not patches[HardwarePatchsetValidation.UNPATCHING_NOT_POSSIBLE]
+        can_unpatch = not patches.get(HardwarePatchsetValidation.UNPATCHING_NOT_POSSIBLE, True)
         applicable = [
             patch for patch in patches
             if not patch.startswith("Settings") and not patch.startswith("Validation") and patches[patch] is True
@@ -115,7 +119,7 @@ class SysPatchDisplayPanel(wx.Panel):
                     lbl.SetFont(gui_support.font_factory(13, wx.FONTWEIGHT_NORMAL))
                     body.Add(lbl, 0, wx.LEFT | wx.RIGHT | wx.BOTTOM, 6)
 
-            if patches[HardwarePatchsetValidation.PATCHING_NOT_POSSIBLE] is True:
+            if patches.get(HardwarePatchsetValidation.PATCHING_NOT_POSSIBLE) is True:
                 blk_hdr = wx.StaticText(scroll, label=gui_strings.SYS_PATCH["cannot_patch"])
                 blk_hdr.SetFont(gui_support.font_factory(13, wx.FONTWEIGHT_BOLD))
                 body.Add(blk_hdr, 0, wx.TOP | wx.BOTTOM, 8)
@@ -164,7 +168,7 @@ class SysPatchDisplayPanel(wx.Panel):
             start_btn.Disable()
         else:
             self.available_patches = True
-            if patches[HardwarePatchsetValidation.PATCHING_NOT_POSSIBLE] is True or no_new_patches:
+            if patches.get(HardwarePatchsetValidation.PATCHING_NOT_POSSIBLE) is True or no_new_patches:
                 start_btn.Disable()
             else:
                 start_btn.SetDefault()

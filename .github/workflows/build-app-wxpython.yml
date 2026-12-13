@@ -217,35 +217,35 @@ jobs:
         with:
           name: OpenCore-Legacy-Patcher-Artifacts
           path: release_artifacts/
-          retention-days: 3
+          retention-days: 30
 
       - name: Upload Standard OpenCore-Patcher.pkg (Nightly)
         uses: actions/upload-artifact@v7
         with:
           name: OpenCore-Patcher.pkg
           path: dist/OpenCore-Patcher.pkg
-          retention-days: 3
+          retention-days: 30
 
       - name: Upload OCPBP OpenCore-Patcher-OCPBP.pkg (Nightly)
         uses: actions/upload-artifact@v7
         with:
           name: OpenCore-Patcher-OCPBP.pkg
           path: dist/OpenCore-Patcher-OCPBP.pkg
-          retention-days: 3
+          retention-days: 30
 
       - name: Upload Standard AutoPkg-Assets.pkg (Nightly)
         uses: actions/upload-artifact@v7
         with:
           name: AutoPkg-Assets.pkg
           path: dist/AutoPkg-Assets.pkg
-          retention-days: 3
+          retention-days: 30
 
       - name: Upload OCPBP AutoPkg-Assets-OCPBP.pkg (Nightly)
         uses: actions/upload-artifact@v7
         with:
           name: AutoPkg-Assets-OCPBP.pkg
           path: dist/AutoPkg-Assets-OCPBP.pkg
-          retention-days: 3
+          retention-days: 30
 
       - name: Attach Assets to Published GitHub Release
         if: github.event_name == 'release' && github.event.action == 'published'
