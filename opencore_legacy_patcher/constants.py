@@ -146,6 +146,7 @@ class Constants:
         self.current_path:  Path = Path(__file__).parent.parent.resolve()
         self.original_path: Path = Path(__file__).parent.parent.resolve()
         self.payload_path:  Path = self.current_path / Path("payloads")
+        self._download_path_override: Optional[Path] = None
 
 
         # Patcher Settings
@@ -170,7 +171,7 @@ class Constants:
         self.unpack_thread                   = None  #  Determine if unpack thread finished (threading.Thread)
         self.update_stage:               int = 0  #     Determine update stage (see gui_support.py)
         self.log_filepath:              Path = None  #  Path to log file
-        self.thread_sleep_interval:    float = 0.01  #  Sleep interval between UI updates (seconds) - balance between UI responsiveness and CPU usage
+        self.thread_sleep_interval:    float = 0.05  #  Sleep interval between UI updates (seconds) - balance between UI responsiveness and CPU usage
 
         self.commit_info: tuple = (None, None, None)  # Commit info (Branch, Commit Date, Commit URL)
 
@@ -873,6 +874,12 @@ class Constants:
         return self.payload_path / Path("Icon/Resources.zip")
 
     @property
+    def download_path(self) -> Path:
+        if self._download_path_override is not None:
+            return self._download_path_override
+        return self.payload_path
+
+    @property
     def staging_path(self) -> Path:
         """
         Writable local filesystem directory for large ephemeral downloads and staging,
@@ -880,6 +887,8 @@ class Constants:
         """
         if self._staging_path_override is not None:
             return self._staging_path_override
+        if self._download_path_override is not None:
+            return self._download_path_override
         if self.current_path != self.original_path:
             return self.current_path / "staging"
         if self.current_path.exists() and os.access(self.current_path, os.W_OK):
@@ -894,11 +903,11 @@ class Constants:
 
     @property
     def installer_pkg_path(self):
-        return self.payload_path / Path("AutoPkg-Assets.pkg")
+        return self.download_path / Path("AutoPkg-Assets.pkg")
 
     @property
     def installer_pkg_zip_path(self):
-        return self.payload_path / Path("AutoPkg-Assets.pkg.zip")
+        return self.download_path / Path("AutoPkg-Assets.pkg.zip")
 
     # Apple Payloads Paths
     @property
@@ -909,11 +918,11 @@ class Constants:
 
     @property
     def kdk_download_path(self):
-        return self.payload_path / Path("KDK.dmg")
+        return self.download_path / Path("KDK.dmg")
 
     @property
     def metallib_download_path(self):
-        return self.payload_path / Path("MetallibSupportPkg.pkg")
+        return self.download_path / Path("MetallibSupportPkg.pkg")
 
     @property
     def icons_path(self):

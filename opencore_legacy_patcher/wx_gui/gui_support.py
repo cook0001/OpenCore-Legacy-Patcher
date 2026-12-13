@@ -149,8 +149,9 @@ class GaugePulseCallback:
         if not self.pulse_thread_active or not self.gauge:
             return
         try:
-            if not self.gauge.IsBeingDeleted():
-                self.gauge.SetValue(value)
+            if hasattr(self.gauge, "IsBeingDeleted") and self.gauge.IsBeingDeleted():
+                return
+            self.gauge.SetValue(value)
         except RuntimeError:
             self.pulse_thread_active = False
 
@@ -168,7 +169,7 @@ class GaugePulseCallback:
                 self.gauge_value -= 1
 
             wx.CallAfter(self._set_value_safe, self.gauge_value)
-            time.sleep(0.005)
+            time.sleep(0.025)
 
 
 class CheckProperties:
@@ -339,7 +340,7 @@ class ThreadHandler(logging.Handler):
         if self._closed or text_box is None:
             return
         try:
-            if not bool(text_box) or text_box.IsBeingDeleted():
+            if not bool(text_box) or (hasattr(text_box, "IsBeingDeleted") and text_box.IsBeingDeleted()):
                 return
             text_box.AppendText(text)
         except RuntimeError:
@@ -356,7 +357,7 @@ class ThreadHandler(logging.Handler):
             pass
 
 
-_DEFAULT_THREAD_SLEEP_INTERVAL: float = 0.01
+DEFAULT_THREAD_SLEEP_INTERVAL: float = 0.05
 
 
 def wait_for_thread(thread: threading.Thread, sleep_interval=None):
@@ -364,7 +365,7 @@ def wait_for_thread(thread: threading.Thread, sleep_interval=None):
     Waits for a thread to finish while processing UI events at regular intervals
     to prevent UI freezing and excessive CPU usage.
     """
-    interval = _DEFAULT_THREAD_SLEEP_INTERVAL if sleep_interval is None else sleep_interval
+    interval = DEFAULT_THREAD_SLEEP_INTERVAL if sleep_interval is None else sleep_interval
 
     while thread.is_alive():
         wx.Yield()

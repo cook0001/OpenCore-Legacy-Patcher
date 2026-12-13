@@ -76,6 +76,7 @@ class DownloadPanel(wx.Panel):
         try:
             self.download_obj.download()
             last_label = ""
+            last_gauge_val = None
             while self.download_obj.is_active():
                 if self.user_cancelled:
                     amount_str = "Cancelling download..."
@@ -87,6 +88,7 @@ class DownloadPanel(wx.Panel):
                             f"({utilities.human_fmt(self.download_obj.get_speed())}/s)"
                         )
                         self.progress_bar.Pulse()
+                        last_gauge_val = None
                     else:
                         clamped_pct = max(0.0, min(pct, 100.0))
                         eta = utilities.seconds_to_readable_time(self.download_obj.get_time_remaining())
@@ -97,7 +99,10 @@ class DownloadPanel(wx.Panel):
                             f"({utilities.human_fmt(self.download_obj.get_speed())}/s) — "
                             f"ETA: {eta}"
                         )
-                        self.progress_bar.SetValue(max(1, min(int(round(clamped_pct * 10)), 1000)))
+                        gauge_val = max(1, min(int(round(clamped_pct * 10)), 1000))
+                        if gauge_val != last_gauge_val:
+                            last_gauge_val = gauge_val
+                            self.progress_bar.SetValue(gauge_val)
 
                 if amount_str != last_label:
                     last_label = amount_str

@@ -83,6 +83,9 @@ class RoutePayloadDiskImage:
                 self.temp_dir = tempfile.TemporaryDirectory()
                 self.constants._payload_temp_dir = self.temp_dir
                 self.constants.current_path = Path(self.temp_dir.name)
+                downloads_dir = self.constants.current_path / Path("downloads")
+                downloads_dir.mkdir(parents=True, exist_ok=True)
+                self.constants._download_path_override = downloads_dir
                 logging.info(f"Using payloads directory: {bundled_payloads} (build workspace: {self.constants.current_path})")
                 return
 
@@ -95,6 +98,9 @@ class RoutePayloadDiskImage:
             self.temp_dir = tempfile.TemporaryDirectory()
             self.constants._payload_temp_dir = self.temp_dir
             self.constants.current_path = Path(self.temp_dir.name)
+            downloads_dir = self.constants.current_path / Path("downloads")
+            downloads_dir.mkdir(parents=True, exist_ok=True)
+            self.constants._download_path_override = downloads_dir
             logging.info(f"New payloads location: {self.temp_dir.name}")
             logging.info("Creating payloads directory")
             mount_point = Path(self.temp_dir.name) / "payloads"
