@@ -55,10 +55,11 @@ class AboutFrame(wx.Frame):
         desc.SetFont(gui_support.font_factory(12, wx.FONTWEIGHT_NORMAL))
         sizer.Add(desc, 0, wx.ALIGN_CENTER_HORIZONTAL | wx.ALL, 12)
 
-        copy_label = wx.StaticText(panel, label=self.constants.copyright_date)
+        copy_label = wx.StaticText(panel, label=self.constants.copyright_date, style=wx.ALIGN_CENTER_HORIZONTAL)
         copy_label.SetFont(gui_support.font_factory(10, wx.FONTWEIGHT_NORMAL))
         copy_label.SetForegroundColour(wx.Colour(128, 128, 128))
-        sizer.Add(copy_label, 0, wx.ALIGN_CENTER_HORIZONTAL | wx.BOTTOM, 16)
+        copy_label.Wrap(320)
+        sizer.Add(copy_label, 0, wx.ALIGN_CENTER_HORIZONTAL | wx.LEFT | wx.RIGHT | wx.BOTTOM, 16)
 
         panel.SetSizerAndFit(sizer)
         self.Fit()
