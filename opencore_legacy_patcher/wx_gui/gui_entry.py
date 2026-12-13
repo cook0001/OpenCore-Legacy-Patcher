@@ -34,6 +34,7 @@ class EntryPoint:
         self.frame: wx.Frame = None
         self.constants: constants.Constants = global_constants
         self.constants.gui_mode = True
+        self._cleaned_up: bool = False
 
     def _generate_base_data(self) -> None:
         self.app = wx.App()
@@ -67,7 +68,7 @@ class EntryPoint:
         # Normally set by main.py, but transitions from CLI mode may not have this set
         self.constants.gui_mode = True
 
-        nightly = " (Nightly)" if not self.constants.commit_info[0].startswith("refs/tags") else ""
+        nightly = " (Nightly)" if not (self.constants.commit_info[0] or "").startswith("refs/tags") else ""
         self.frame = gui_main_menu.MainFrame(
             None,
             title=f"{self.constants.patcher_name} {self.constants.patcher_version}{nightly}",
@@ -77,22 +78,35 @@ class EntryPoint:
         )
 
         atexit.register(self.OnCloseFrame)
-        self.app.MainLoop()
+        try:
+            self.app.MainLoop()
+        finally:
+            self.OnCloseFrame()
+            router = getattr(self.constants, "_payload_router", None)
+            if router is not None and hasattr(router, "unmount"):
+                router.unmount()
 
     def OnCloseFrame(self, event: wx.Event = None) -> None:
         """
-        Closes the wxPython GUI
+        Closes the wxPython GUI without pumping queued CallAfter callbacks during shutdown.
         """
-        if not self.frame:
+        if self._cleaned_up or not self.frame:
             return
+        self._cleaned_up = True
 
         logging.info("Cleaning up wxPython GUI")
+        frame = self.frame
+        self.frame = None
         try:
-            self.frame.SetTransparent(0)
-            wx.Yield()
-            self.frame.DestroyChildren()
-            self.frame.Destroy()
+            frame._closing = True
+            if bool(frame) and not frame.IsBeingDeleted():
+                frame.SetTransparent(0)
+                frame.DestroyChildren()
+                frame.Destroy()
         except RuntimeError:
             pass
         if self.app:
-            self.app.ExitMainLoop()
+            try:
+                self.app.ExitMainLoop()
+            except RuntimeError:
+                pass

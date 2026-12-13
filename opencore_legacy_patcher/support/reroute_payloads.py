@@ -22,6 +22,10 @@ class RoutePayloadDiskImage:
 
     def __init__(self, global_constants: constants.Constants) -> None:
         self.constants: constants.Constants = global_constants
+        self.temp_dir: Optional[tempfile.TemporaryDirectory] = None
+        self._mounted: bool = False
+        self._unmounted: bool = False
+        self.constants._payload_router = self
 
         self._setup_tmp_disk_image()
 
@@ -90,28 +94,48 @@ class RoutePayloadDiskImage:
             logging.info("Running in compiled binary, switching to tmp directory")
             self.temp_dir = tempfile.TemporaryDirectory()
             self.constants._payload_temp_dir = self.temp_dir
+            self.constants.current_path = Path(self.temp_dir.name)
             logging.info(f"New payloads location: {self.temp_dir.name}")
             logging.info("Creating payloads directory")
-            Path(self.temp_dir.name / Path("payloads")).mkdir(parents=True, exist_ok=True)
+            mount_point = Path(self.temp_dir.name) / "payloads"
+            shadow_path = Path(self.temp_dir.name) / "payloads_overlay"
+            mount_point.mkdir(parents=True, exist_ok=True)
             self._unmount_active_dmgs(unmount_all_active=False)
             output = subprocess.run(
                 [
-                    "/usr/bin/hdiutil", "attach", "-noverify", f"{payload_dmg}",
-                    "-mountpoint", Path(self.temp_dir.name / Path("payloads")),
+                    "/usr/bin/hdiutil", "attach", "-noverify", str(payload_dmg),
+                    "-mountpoint", str(mount_point),
                     "-nobrowse",
-                    "-shadow", Path(self.temp_dir.name / Path("payloads_overlay")),
-                    "-passphrase", "password"
+                    "-shadow", str(shadow_path),
+                    "-stdinpass",
                 ],
-                stdout=subprocess.PIPE, stderr=subprocess.STDOUT
+                input=b"password\0",
+                stdout=subprocess.PIPE, stderr=subprocess.STDOUT,
             )
             if output.returncode == 0:
                 logging.info("Mounted payloads.dmg")
-                self.constants.current_path = Path(self.temp_dir.name)
-                self.constants.payload_path = Path(self.temp_dir.name) / Path("payloads")
-                atexit.register(self._unmount_active_dmgs, unmount_all_active=False)
+                self._mounted = True
+                self.constants.payload_mount_error = ""
+                self.constants.payload_path = mount_point
+                atexit.register(self.unmount)
             else:
-                logging.info("Failed to mount payloads.dmg")
+                self.constants.payload_mount_error = (
+                    output.stdout.decode("utf-8", errors="replace").strip()
+                    if isinstance(output.stdout, bytes)
+                    else str(output.stdout or "").strip()
+                )
+                logging.error("Failed to mount payloads.dmg")
                 subprocess_wrapper.log(output)
+
+
+    def unmount(self) -> None:
+        """
+        Idempotently unmount this process's personal payloads.dmg mount.
+        """
+        if not self._mounted or self._unmounted:
+            return
+        self._unmounted = True
+        self._unmount_active_dmgs(unmount_all_active=False)
 
 
     def _unmount_active_dmgs(self, unmount_all_active: bool = True) -> None:
@@ -120,31 +144,39 @@ class RoutePayloadDiskImage:
 
         Finds all DMGs that are mounted, and forcefully unmount them
         If our disk image was previously mounted, we need to unmount it to use again
-        This can happen if we crash during a previous secession, however 'atexit' class should hopefully avoid this
+        This can happen if we crash during a previous session, however 'atexit' should hopefully avoid this
 
         Parameters:
             unmount_all_active (bool): If True, unmount all active DMGs, otherwise only unmount our own DMG
         """
 
-        dmg_info = subprocess.run(["/usr/bin/hdiutil", "info", "-plist"], stdout=subprocess.PIPE, stderr=subprocess.STDOUT)
-        dmg_info = plistlib.loads(dmg_info.stdout)
-
+        res = subprocess.run(["/usr/bin/hdiutil", "info", "-plist"], stdout=subprocess.PIPE, stderr=subprocess.STDOUT)
+        if res.returncode != 0 or not res.stdout:
+            return
+        try:
+            dmg_info = plistlib.loads(res.stdout)
+        except Exception:
+            return
 
         for variant in ["DortaniaInternalResources.dmg", "Universal-Binaries.dmg", "payloads.dmg"]:
-            for image in dmg_info["images"]:
-                if image["image-path"].endswith(variant):
+            for image in dmg_info.get("images", []):
+                image_path = image.get("image-path", "")
+                entities = image.get("system-entities") or []
+                if not entities or "dev-entry" not in entities[0]:
+                    continue
+                if image_path.endswith(variant):
                     if unmount_all_active is False:
-                        # Check that only our personal payloads.dmg is unmounted
-                        if "shadow-path" in image:
-                            if self.temp_dir.name in image["shadow-path"]:
-                                logging.info(f"Unmounting personal {variant}")
-                                subprocess.run(
-                                    ["/usr/bin/hdiutil", "detach", image["system-entities"][0]["dev-entry"], "-force"],
-                                    stdout=subprocess.PIPE, stderr=subprocess.STDOUT
-                                )
+                        if self.temp_dir is None:
+                            continue
+                        if "shadow-path" in image and self.temp_dir.name in image["shadow-path"]:
+                            logging.info(f"Unmounting personal {variant}")
+                            subprocess.run(
+                                ["/usr/bin/hdiutil", "detach", entities[0]["dev-entry"], "-force"],
+                                stdout=subprocess.PIPE, stderr=subprocess.STDOUT,
+                            )
                     else:
-                        logging.info(f"Unmounting {variant} at: {image['system-entities'][0]['dev-entry']}")
+                        logging.info(f"Unmounting {variant} at: {entities[0]['dev-entry']}")
                         subprocess.run(
-                            ["/usr/bin/hdiutil", "detach", image["system-entities"][0]["dev-entry"], "-force"],
-                            stdout=subprocess.PIPE, stderr=subprocess.STDOUT
+                            ["/usr/bin/hdiutil", "detach", entities[0]["dev-entry"], "-force"],
+                            stdout=subprocess.PIPE, stderr=subprocess.STDOUT,
                         )

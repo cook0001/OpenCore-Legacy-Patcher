@@ -12,7 +12,7 @@ import packaging.version
 from typing  import Optional, Union, cast
 from pathlib import Path
 
-from .  import network_handler, subprocess_wrapper
+from .  import network_handler, subprocess_wrapper, utilities
 from .. import constants
 
 from ..datasets import os_data
@@ -441,6 +441,8 @@ class MetalLibraryObject:
         metallib: Optional[Union[str, Path]] = None,
         target_volume: Optional[Union[str, Path]] = None,
         metallib_install_path: Optional[Union[str, Path]] = None,
+        on_progress=None,
+        on_phase=None,
     ) -> bool:
         """
         Install MetallibSupportPkg PKG
@@ -468,9 +470,22 @@ class MetalLibraryObject:
             if resolved_target == "/":
                 return False
 
-        result = subprocess_wrapper.run_as_root([
-            "/usr/sbin/installer", "-pkg", pkg_path, "-target", resolved_target
-        ], stdout=subprocess.PIPE, stderr=subprocess.PIPE)
+        if on_progress is not None or on_phase is not None:
+            def _handle_line(line: str) -> None:
+                pct, phase = utilities.parse_installer_progress_line(line)
+                if pct is not None and on_progress is not None:
+                    on_progress(pct)
+                if phase is not None and on_phase is not None:
+                    on_phase(phase)
+
+            result = subprocess_wrapper.run_as_root_streaming(
+                ["/usr/sbin/installer", "-verboseR", "-pkg", str(pkg_path), "-target", resolved_target],
+                on_line=_handle_line,
+            )
+        else:
+            result = subprocess_wrapper.run_as_root([
+                "/usr/sbin/installer", "-pkg", pkg_path, "-target", resolved_target
+            ], stdout=subprocess.PIPE, stderr=subprocess.PIPE)
         if result.returncode != 0:
             subprocess_wrapper.log(result)
             return False

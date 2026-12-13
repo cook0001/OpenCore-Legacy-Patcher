@@ -21,7 +21,8 @@ from ..volume   import generate_copy_arguments
 
 from . import (
     network_handler,
-    subprocess_wrapper
+    subprocess_wrapper,
+    utilities,
 )
 
 KDK_INSTALL_PATH: str  = "/Library/Developer/KDKs"
@@ -669,12 +670,21 @@ class KernelDebugKitObject:
                 self._remove_kdk(kdk_folder)
 
 
-    def validate_kdk_checksum(self, kdk_dmg_path: str = None) -> bool:
+    def validate_kdk_checksum(
+        self,
+        kdk_dmg_path: str = None,
+        on_progress=None,
+        on_message=None,
+        cancel_event=None,
+    ) -> bool:
         """
         Validates KDK DMG checksum
 
         Parameters:
             kdk_dmg_path (str, optional): Path to KDK DMG. Defaults to None.
+            on_progress (callable, optional): Receives float percentage (0..100).
+            on_message (callable, optional): Receives hdiutil status messages.
+            cancel_event (threading.Event, optional): Cancels verification when set.
 
         Returns:
             bool: True if valid, False if invalid
@@ -690,16 +700,34 @@ class KernelDebugKitObject:
             logging.error(f"KDK DMG does not exist: {kdk_dmg_path}")
             return False
 
-        # TODO: should we use the checksum from the API?
-        result = subprocess.run(["/usr/bin/hdiutil", "verify", kdk_dmg_path], stdout=subprocess.PIPE, stderr=subprocess.PIPE)
-        if result.returncode != 0:
-            logging.info("Error: Kernel Debug Kit checksum verification failed!")
-            subprocess_wrapper.log(result)
-            msg = "Kernel Debug Kit checksum verification failed, please try again.\n\nIf this continues to fail, ensure you're downloading on a stable network connection (ie. Ethernet)"
-            logging.info(f"{msg}")
+        if on_progress is not None or on_message is not None or cancel_event is not None:
+            returncode, combined_output, cancelled = utilities.hdiutil_verify_with_progress(
+                kdk_dmg_path,
+                on_progress=on_progress,
+                on_message=on_message,
+                cancel_event=cancel_event,
+            )
+            if cancelled:
+                self.error_msg = "Kernel Debug Kit verification cancelled."
+                return False
+            if returncode != 0:
+                logging.info("Error: Kernel Debug Kit checksum verification failed!")
+                if combined_output:
+                    logging.error(combined_output)
+                msg = "Kernel Debug Kit checksum verification failed, please try again.\n\nIf this continues to fail, ensure you're downloading on a stable network connection (ie. Ethernet)"
+                logging.info(f"{msg}")
+                self.error_msg = msg
+                return False
+        else:
+            result = subprocess.run(["/usr/bin/hdiutil", "verify", kdk_dmg_path], stdout=subprocess.PIPE, stderr=subprocess.PIPE)
+            if result.returncode != 0:
+                logging.info("Error: Kernel Debug Kit checksum verification failed!")
+                subprocess_wrapper.log(result)
+                msg = "Kernel Debug Kit checksum verification failed, please try again.\n\nIf this continues to fail, ensure you're downloading on a stable network connection (ie. Ethernet)"
+                logging.info(f"{msg}")
 
-            self.error_msg = msg
-            return False
+                self.error_msg = msg
+                return False
 
         self._remove_unused_kdks()
         self.success = True

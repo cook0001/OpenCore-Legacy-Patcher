@@ -226,12 +226,14 @@ class UpdatePanelTests(unittest.TestCase):
 
                 with mock.patch("opencore_legacy_patcher.wx_gui.gui_update.gui_support.IndeterminateProgressPanel"), \
                      mock.patch("opencore_legacy_patcher.wx_gui.gui_update.network_handler.DownloadObject"), \
-                     mock.patch("opencore_legacy_patcher.wx_gui.gui_update.subprocess_wrapper.run_as_root", return_value=cancelled_proc), \
+                     mock.patch("opencore_legacy_patcher.wx_gui.gui_update.subprocess_wrapper.run_as_root_streaming", return_value=cancelled_proc) as mock_install_stream, \
                      mock.patch("opencore_legacy_patcher.wx_gui.gui_update.wx.Yield"), \
                      mock.patch("opencore_legacy_patcher.wx_gui.gui_update.wx.MessageBox") as mock_msg2, \
                      mock.patch("opencore_legacy_patcher.wx_gui.gui_update.sys.exit", side_effect=AssertionError("must not exit")):
                     panel2.start()
 
+                mock_install_stream.assert_called_once()
+                self.assertIn("-verboseR", mock_install_stream.call_args[0][0])
                 mock_msg2.assert_called_once()
                 self.assertIn("User cancelled update", mock_msg2.call_args[0][0])
                 panel2.app.go_home.assert_called_once()

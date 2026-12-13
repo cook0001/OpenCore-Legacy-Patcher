@@ -3,14 +3,18 @@ subprocess_wrapper.py: Wrapper for subprocess module to better handle errors and
                        Additionally handles our Privileged Helper Tool
 """
 
+import codecs
 import enum
 import logging
 import os
 import shlex
 import subprocess
 import sys
+import tempfile
+import threading
 
 from pathlib import Path
+from typing import Callable, Optional
 
 
 OCLP_PRIVILEGED_HELPER = "/Library/PrivilegedHelperTools/com.dortania.opencore-legacy-patcher.privileged-helper"
@@ -133,6 +137,177 @@ def run_as_root(*args, **kwargs) -> subprocess.CompletedProcess:
 
     if Path(_SUDO_PATH).exists():
         return _run_via_sudo(command, **kwargs)
+
+    if helper_result is not None:
+        return helper_result
+
+    raise PermissionError("Root privileges required and no elevation method is available")
+
+
+def _stream_pipe_lines(stream, collector: list[str], on_line: Optional[Callable[[str], None]]) -> None:
+    """
+    Read a binary pipe incrementally, flushing on either '\\r' or '\\n' so tools
+    like createinstallmedia and installer -verboseR stream live progress without
+    TextIOWrapper buffering delays.
+    """
+    decoder = codecs.getincrementaldecoder("utf-8")(errors="replace")
+    pending = ""
+    try:
+        while True:
+            raw = stream.read1(4096) if hasattr(stream, "read1") else stream.read(4096)
+            if not raw:
+                break
+            chunk = decoder.decode(raw, final=False)
+            if not chunk:
+                continue
+            collector.append(chunk)
+            pending += chunk
+            parts = pending.replace("\r", "\n").split("\n")
+            pending = parts.pop()
+            if on_line is not None:
+                for part in parts:
+                    line = part.strip()
+                    if line:
+                        on_line(line)
+        tail = decoder.decode(b"", final=True)
+        if tail:
+            collector.append(tail)
+            pending += tail
+        if on_line is not None:
+            for part in pending.replace("\r", "\n").split("\n"):
+                line = part.strip()
+                if line:
+                    on_line(line)
+    finally:
+        try:
+            stream.close()
+        except Exception:
+            pass
+
+
+def _run_popen_streaming(
+    argv: list[str],
+    on_line: Optional[Callable[[str], None]] = None,
+) -> subprocess.CompletedProcess:
+    proc = subprocess.Popen(
+        argv,
+        stdout=subprocess.PIPE,
+        stderr=subprocess.PIPE,
+    )
+    out_chars: list[str] = []
+    err_chars: list[str] = []
+    t_out = threading.Thread(target=_stream_pipe_lines, args=(proc.stdout, out_chars, on_line), daemon=True)
+    t_err = threading.Thread(target=_stream_pipe_lines, args=(proc.stderr, err_chars, on_line), daemon=True)
+    t_out.start()
+    t_err.start()
+    returncode = proc.wait()
+    t_out.join(timeout=5.0)
+    t_err.join(timeout=5.0)
+    return subprocess.CompletedProcess(argv, returncode, "".join(out_chars), "".join(err_chars))
+
+
+def _run_osascript_streaming(
+    command: list[str],
+    on_line: Optional[Callable[[str], None]] = None,
+) -> subprocess.CompletedProcess:
+    if on_line is None:
+        return _run_via_osascript(command, capture_output=True, text=True, errors="replace")
+
+    fd, log_path = tempfile.mkstemp(prefix="oclp-stream-", suffix=".log")
+    os.close(fd)
+    os.chmod(log_path, 0o644)
+    stop_tail = threading.Event()
+    tail_buf: list[str] = []
+
+    def _tail_worker() -> None:
+        offset = 0
+        pending = ""
+        while not stop_tail.is_set():
+            try:
+                with open(log_path, "r", encoding="utf-8", errors="replace") as handle:
+                    handle.seek(offset)
+                    chunk = handle.read()
+                    offset = handle.tell()
+                if chunk:
+                    pending += chunk
+                    parts = pending.replace("\r", "\n").split("\n")
+                    pending = parts.pop()
+                    for part in parts:
+                        line = part.strip()
+                        if line:
+                            tail_buf.append(line)
+                            on_line(line)
+            except OSError:
+                pass
+            stop_tail.wait(0.2)
+        try:
+            with open(log_path, "r", encoding="utf-8", errors="replace") as handle:
+                handle.seek(offset)
+                chunk = handle.read()
+            if chunk:
+                pending += chunk
+            for part in pending.replace("\r", "\n").split("\n"):
+                line = part.strip()
+                if line:
+                    tail_buf.append(line)
+                    on_line(line)
+        except OSError:
+            pass
+
+    tail_thread = threading.Thread(target=_tail_worker, daemon=True)
+    tail_thread.start()
+    try:
+        shell_cmd = " ".join(shlex.quote(arg) for arg in command)
+        wrapped = (
+            f"({shell_cmd}) > {shlex.quote(log_path)} 2>&1; "
+            f"ec=$?; /bin/cat {shlex.quote(log_path)}; exit $ec"
+        )
+        script = f"do shell script {_applescript_quote(wrapped)} with administrator privileges"
+        return subprocess.run([_OSASCRIPT_PATH, "-e", script], capture_output=True, text=True, errors="replace")
+    finally:
+        stop_tail.set()
+        tail_thread.join(timeout=2.0)
+        try:
+            os.unlink(log_path)
+        except OSError:
+            pass
+
+
+def run_as_root_streaming(
+    command_args,
+    on_line: Optional[Callable[[str], None]] = None,
+) -> subprocess.CompletedProcess:
+    """
+    Run subprocess as root while streaming stdout/stderr lines via on_line callback.
+    Returns CompletedProcess with decoded text stdout and stderr.
+    """
+    command = [str(arg) for arg in command_args]
+    if not Path(command[0]).exists():
+        raise FileNotFoundError(f"File not found: {command[0]}")
+
+    if os.geteuid() == 0:
+        return _run_popen_streaming(command, on_line=on_line)
+
+    helper_result = None
+    if Path(OCLP_PRIVILEGED_HELPER).exists():
+        helper_result = _run_popen_streaming([OCLP_PRIVILEGED_HELPER] + command, on_line=on_line)
+        if helper_result.returncode not in _HELPER_AUTH_ERROR_CODES:
+            return helper_result
+        logging.warning(
+            f"Privileged helper rejected elevation (exit {helper_result.returncode}); falling back to system authorization"
+        )
+
+    if _should_use_osascript():
+        osascript_result = _run_osascript_streaming(command, on_line=on_line)
+        if osascript_result.returncode == 0:
+            return osascript_result
+        err_text = f"{osascript_result.stderr or ''}{osascript_result.stdout or ''}"
+        if ("No user interaction allowed" in err_text or "-1713" in err_text) and _is_interactive_tty() and Path(_SUDO_PATH).exists():
+            return _run_popen_streaming([_SUDO_PATH] + command, on_line=on_line)
+        return osascript_result
+
+    if Path(_SUDO_PATH).exists():
+        return _run_popen_streaming([_SUDO_PATH] + command, on_line=on_line)
 
     if helper_result is not None:
         return helper_result

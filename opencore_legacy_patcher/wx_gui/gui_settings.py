@@ -6,6 +6,7 @@ import wx
 import wx.adv
 import pprint
 import logging
+import threading
 import py_sip_xnu
 import subprocess
 
@@ -69,6 +70,8 @@ class SettingsPanel(wx.Panel):
         self.categories: list[str] = []
         self.category_pages: dict[str, wx.ScrolledWindow] = {}
         self.settings: dict = {}
+        self._building_pages: bool = False
+        self._fetching_nightly_branches: bool = False
 
         self._build_ui()
 
@@ -137,26 +140,30 @@ class SettingsPanel(wx.Panel):
         self._reload_categories()
 
     def _reload_categories(self, preserve_category: str = None) -> None:
-        self.settings = self._settings_schema()
-        tabs = list(self.settings.keys())
-        if not Path("~/.dortania_developer").expanduser().exists() and "Developer" in tabs:
-            tabs.remove("Developer")
+        self._building_pages = True
+        try:
+            self.settings = self._settings_schema()
+            tabs = list(self.settings.keys())
+            if not Path("~/.dortania_developer").expanduser().exists() and "Developer" in tabs:
+                tabs.remove("Developer")
 
-        self.book.DeleteAllPages()
-        self.sidebar.Clear()
-        self.category_pages.clear()
-        self.categories = tabs
+            self.book.DeleteAllPages()
+            self.sidebar.Clear()
+            self.category_pages.clear()
+            self.categories = tabs
 
-        for tab in tabs:
-            self.sidebar.Append(tab)
-            page = self._build_category_page(tab, self.settings[tab])
-            self.category_pages[tab] = page
-            self.book.AddPage(page, tab)
+            for tab in tabs:
+                self.sidebar.Append(tab)
+                page = self._build_category_page(tab, self.settings[tab])
+                self.category_pages[tab] = page
+                self.book.AddPage(page, tab)
 
-        idx = tabs.index(preserve_category) if preserve_category in tabs else 0
-        self.sidebar.SetSelection(idx)
-        self.book.SetSelection(idx)
-        self.Layout()
+            idx = tabs.index(preserve_category) if preserve_category in tabs else 0
+            self.sidebar.SetSelection(idx)
+            self.book.SetSelection(idx)
+            self.Layout()
+        finally:
+            self._building_pages = False
 
     def _on_category_select(self, event: wx.Event) -> None:
         idx = self.sidebar.GetSelection()
@@ -738,7 +745,13 @@ class SettingsPanel(wx.Panel):
                 self.app.refresh_menu()
 
     def _on_spinctrl(self, event: wx.Event, category: str, label: str) -> None:
-        self._update_setting(self.settings[category][label]["variable"], event.GetEventObject().GetValue())
+        if self._building_pages:
+            return
+        var = self.settings[category][label]["variable"]
+        new_val = event.GetEventObject().GetValue()
+        if getattr(self.constants, var, None) == new_val:
+            return
+        self._update_setting(var, new_val)
         self.oc_settings_changed = True
 
     def _on_choice(self, event: wx.Event, category: str, label: str) -> None:
@@ -797,7 +810,7 @@ class SettingsPanel(wx.Panel):
             self.custom_board_serial_number_textbox.SetValue(output[1])
             self.oc_settings_changed = True
         else:
-            wx.MessageBox(f"Failed to generate serial number:\n\n{output}", "Error", wx.OK | wx.ICON_ERROR)
+            wx.MessageBox(f"Failed to generate serial number:\n\n{output}", "Error", wx.OK | wx.ICON_ERROR, parent=self.app)
 
     def on_custom_serial_number_textbox(self, event: wx.Event) -> None:
         self.constants.custom_serial_number = event.GetEventObject().GetValue()
@@ -892,15 +905,49 @@ class SettingsPanel(wx.Panel):
         self.app.go_home()
 
     def on_nightly(self, event: wx.Event) -> None:
-        branches = ["main"]
+        if self._fetching_nightly_branches:
+            return
+        self._fetching_nightly_branches = True
+        btn = event.GetEventObject() if event is not None else None
+        if btn is not None:
+            btn.Disable()
+
+        initial_branches = ["main"]
         if self.constants.commit_info[0] not in ["Running from source", "Built from source"]:
-            branches = [self.constants.commit_info[0].split("/")[-1]]
-        result = network_handler.NetworkUtilities().get(self.constants.repo_branches_api)
+            initial_branches = [self.constants.commit_info[0].split("/")[-1]]
+
+        def _fetch_branches() -> None:
+            branches = list(initial_branches)
+            fetched = False
+            result = network_handler.NetworkUtilities().get(self.constants.repo_branches_api)
+            if result is not None and getattr(result, "status_code", None) == 200:
+                try:
+                    for item in result.json():
+                        if item["name"] != "gh-pages" and item["name"] not in branches:
+                            branches.append(item["name"])
+                    fetched = True
+                except Exception:
+                    pass
+            wx.CallAfter(self._finish_nightly_selection, btn, branches, fetched)
+
+        threading.Thread(target=_fetch_branches, daemon=True).start()
+
+    def _finish_nightly_selection(self, btn, branches: list[str], fetched: bool) -> None:
+        self._fetching_nightly_branches = False
+        if btn is not None:
+            try:
+                if bool(btn) and not btn.IsBeingDeleted():
+                    btn.Enable()
+            except RuntimeError:
+                pass
+        try:
+            if not bool(self) or self.IsBeingDeleted():
+                return
+        except RuntimeError:
+            return
+
         branch = branches[0]
-        if result is not None and result.status_code == 200:
-            for item in result.json():
-                if item["name"] != "gh-pages" and item["name"] not in branches:
-                    branches.append(item["name"])
+        if fetched:
             with wx.SingleChoiceDialog(self.app, "Which branch would you like to download?", "Branch Selection", branches) as dialog:
                 if dialog.ShowModal() == wx.ID_CANCEL:
                     return

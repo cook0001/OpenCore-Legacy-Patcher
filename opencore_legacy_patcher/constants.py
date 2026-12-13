@@ -2,6 +2,8 @@
 constants.py: Defines versioning, file paths and other settings for the patcher
 """
 
+import os
+import tempfile
 from pathlib   import Path
 from typing    import Optional
 from packaging import version
@@ -27,6 +29,7 @@ class Constants:
         self.repo_slug:                       str = "cook0001/OpenCore-Legacy-Patcher"
         self.repo_link:                       str = f"https://github.com/{self.repo_slug}"
         self.repo_releases_api:               str = f"https://api.github.com/repos/{self.repo_slug}/releases/latest"
+        self.repo_releases_list_api:          str = f"https://api.github.com/repos/{self.repo_slug}/releases?per_page=10"
         self.repo_branches_api:               str = f"https://api.github.com/repos/{self.repo_slug}/branches"
         self.installer_pkg_url:               str = f"{self.repo_link}/releases/download/{self.patcher_version}/AutoPkg-Assets.pkg"
         self.installer_pkg_url_nightly:       str = f"https://nightly.link/{self.repo_slug}/workflows/build-app-wxpython/main/AutoPkg-Assets.pkg.zip"
@@ -266,6 +269,10 @@ class Constants:
         self.target_vol:             Optional[str] = None
         self.offline_assets_dir:     Optional[Path] = None
         self._payload_local_binaries_root_path_override: Optional[Path] = None
+        self._payload_router = None
+        self.payload_mount_error:    str = ""
+        self._staging_path_override: Optional[Path] = None
+        self._staging_temp_dir = None
         self.ocpbp_volume_name:      str = "OCPBP"
         self.ocpbp_volume_mount:     Path = Path(f"/Volumes/{self.ocpbp_volume_name}")
         self.ocpbp_cli_mode:         bool = False
@@ -864,6 +871,26 @@ class Constants:
     @property
     def gui_path(self):
         return self.payload_path / Path("Icon/Resources.zip")
+
+    @property
+    def staging_path(self) -> Path:
+        """
+        Writable local filesystem directory for large ephemeral downloads and staging,
+        kept outside the encrypted HFS+ payloads.dmg shadow overlay.
+        """
+        if self._staging_path_override is not None:
+            return self._staging_path_override
+        if self.current_path != self.original_path:
+            return self.current_path / "staging"
+        if self.current_path.exists() and os.access(self.current_path, os.W_OK):
+            return self.current_path / "staging"
+        if self._staging_temp_dir is None:
+            self._staging_temp_dir = tempfile.TemporaryDirectory(prefix="oclp-staging-")
+        return Path(self._staging_temp_dir.name)
+
+    @property
+    def install_assistant_path(self) -> Path:
+        return self.staging_path / "InstallAssistant.pkg"
 
     @property
     def installer_pkg_path(self):
