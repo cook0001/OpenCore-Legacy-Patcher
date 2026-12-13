@@ -9,7 +9,7 @@ import time
 
 from pathlib import Path
 
-from . import network_handler
+from . import dmg_compat, network_handler
 
 from .. import constants
 
@@ -227,6 +227,7 @@ class PatcherValidation:
                 logging.info("Failed to download Universal-Binaries.dmg")
                 raise Exception("Failed to download Universal-Binaries.dmg")
 
+        dmg_compat.ensure_legacy_dmg_keyblob(Path(self.constants.payload_local_binaries_root_path_dmg))
         logging.info("Validating Root Patch File integrity")
 
         self._unmount_dmg()
