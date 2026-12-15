@@ -456,6 +456,39 @@ class SysPatchHelpersAndAutoPatcherTests(unittest.TestCase):
             self.assertEqual(pdata["OS Version"], "25.0 (25A100)")
             shutil.rmtree(helpers.last_generated_plist_path.parent, ignore_errors=True)
 
+    def test_disable_window_server_caching_scopes_to_cache_dir_only(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            data_mount = Path(tmp) / "TargetData"
+            ws_cache = data_mount / "private/var/folders/aa/bb/C/WindowServer/com.apple.WindowServer"
+            ws_tmp = data_mount / "private/var/folders/aa/bb/T/WindowServer/com.apple.WindowServer"
+            ws_cache.mkdir(parents=True)
+            ws_tmp.mkdir(parents=True)
+
+            c = _make_constants_for_host()
+            c.detected_os = os_data.os_data.tahoe.value
+            helpers = sys_patch_helpers.SysPatchHelpers(c)
+
+            cmds = []
+
+            def fake_rar(cmd, *args, **kwargs):
+                cmds.append([str(x) for x in cmd])
+                if cmd[0] == "/bin/rm":
+                    shutil.rmtree(cmd[-1], ignore_errors=True)
+                return subprocess.CompletedProcess(cmd, 0, stdout=b"", stderr=b"")
+
+            with mock.patch("opencore_legacy_patcher.sys_patch.sys_patch_helpers.subprocess_wrapper.run_as_root", side_effect=fake_rar):
+                helpers.disable_window_server_caching(target_data_mount=data_mount, detected_os=os_data.os_data.tahoe.value)
+                self.assertFalse(ws_cache.exists())
+                self.assertTrue(ws_tmp.exists())
+
+                cmds.clear()
+                helpers.disable_window_server_caching(target_data_mount=None, detected_os=os_data.os_data.tahoe.value)
+                joined = [" ".join(cmd) for cmd in cmds]
+                self.assertTrue(any("/private/var/folders/*/*/C/WindowServer/com.apple.WindowServer" in s for s in joined))
+                self.assertTrue(any("chflags nouchg /private/var/folders/*/*/T/WindowServer" in s for s in joined))
+                self.assertTrue(any("chflags uchg /private/var/folders/*/*/C/WindowServer" in s for s in joined))
+                self.assertFalse(any("*/*/*/WindowServer" in s for s in joined))
+
     def test_auto_patcher_installs_app_helper_symlink_and_launch_services_to_target_data(self):
         with tempfile.TemporaryDirectory() as tmp:
             data_mount = Path(tmp) / "TargetData"

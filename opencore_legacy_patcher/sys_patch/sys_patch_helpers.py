@@ -640,18 +640,20 @@ class SysPatchHelpers:
             logging.info("Clearing offline WindowServer caches (runtime chflags uchg deferred to first boot)")
             var_folders = Path(target_data_mount) / "private/var/folders"
             if var_folders.is_dir():
-                for cache_dir in var_folders.glob("*/*/*/WindowServer/com.apple.WindowServer"):
+                for cache_dir in var_folders.glob("*/*/C/WindowServer/com.apple.WindowServer"):
                     subprocess_wrapper.run_as_root(["/bin/rm", "-rf", str(cache_dir)], stdout=subprocess.PIPE, stderr=subprocess.STDOUT)
             return
 
         logging.info("Disabling WindowServer Caching")
         # Invoke via 'bash -c' to resolve pathing
-        subprocess_wrapper.run_as_root(["/bin/bash", "-c", "/bin/rm -rf /private/var/folders/*/*/*/WindowServer/com.apple.WindowServer"])
-        # Disable writing to WindowServer folder
-        subprocess_wrapper.run_as_root(["/bin/bash", "-c", "/usr/bin/chflags uchg /private/var/folders/*/*/*/WindowServer"])
+        subprocess_wrapper.run_as_root(["/bin/bash", "-c", "/bin/rm -rf /private/var/folders/*/*/C/WindowServer/com.apple.WindowServer"])
+        # Unlock any T/WindowServer temp directories previously locked by the broader wildcard
+        subprocess_wrapper.run_as_root(["/bin/bash", "-c", "/usr/bin/chflags nouchg /private/var/folders/*/*/T/WindowServer 2>/dev/null || true"])
+        # Disable writing to WindowServer cache folder only (not T/WindowServer TMPDIR)
+        subprocess_wrapper.run_as_root(["/bin/bash", "-c", "/usr/bin/chflags uchg /private/var/folders/*/*/C/WindowServer"])
         # Reference:
         #   To reverse write lock:
-        #   'chflags nouchg /private/var/folders/*/*/*/WindowServer'
+        #   'chflags nouchg /private/var/folders/*/*/C/WindowServer'
 
 
     def clear_graphics_caches(
