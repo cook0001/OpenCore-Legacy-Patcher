@@ -6,6 +6,8 @@ Returns dict with Link and Version of the latest binary update if available
 """
 
 import logging
+import re
+import sys
 import requests
 
 from typing import Optional, Union
@@ -18,6 +20,73 @@ from .. import constants
 
 REPO_LATEST_RELEASE_URL: str = "https://api.github.com/repos/cook0001/OpenCore-Legacy-Patcher/releases/latest"
 
+_PATCHCRAFT_TAG_RE = re.compile(
+    r"^v?(?P<base>\d+(?:\.\d+)*)"
+    r"(?:[-.]rc\.?(?P<rc>\d+))?"
+    r"-patchcraft\.(?P<pc>\d+)"
+    r"(?:-ocpbp\.(?P<ocpbp>\d+))?$",
+    re.IGNORECASE,
+)
+_LEADING_VERSION_RE = re.compile(r"^v?(?P<base>\d+(?:\.\d+)*)")
+
+
+def is_test_release_tag(tag_name: Optional[str]) -> bool:
+    return isinstance(tag_name, str) and "-test" in tag_name.strip().lower()
+
+
+def parse_release_version(
+    value: Union[str, version.Version],
+    *,
+    allow_test_tag: bool = False,
+) -> Optional[tuple[version.Version, int, int]]:
+    """
+    Parse a PEP 440 version or PatchCraft fork tag (e.g. 3.0.0-patchcraft.7 or
+    legacy 3.0.0-rc.5-patchcraft.6-ocpbp.1) into a comparable
+    (base_version, patchcraft_revision, ocpbp_revision) key.
+    """
+    if isinstance(value, version.Version):
+        return (value, 0, 0)
+    if not isinstance(value, str):
+        return None
+    raw = value.strip()
+    if not raw:
+        return None
+    if is_test_release_tag(raw):
+        if not allow_test_tag:
+            return None
+        match = _LEADING_VERSION_RE.match(raw)
+        if not match:
+            return None
+        try:
+            return (version.parse(match.group("base")), sys.maxsize, 0)
+        except version.InvalidVersion:
+            return None
+
+    match = _PATCHCRAFT_TAG_RE.match(raw)
+    if match:
+        try:
+            base = version.parse(match.group("base"))
+        except version.InvalidVersion:
+            return None
+        return (base, int(match.group("pc")), int(match.group("ocpbp") or 0))
+
+    try:
+        return (version.parse(raw), 0, 0)
+    except version.InvalidVersion:
+        return None
+
+
+def _display_version(raw_tag: str) -> Union[version.Version, str]:
+    try:
+        return version.parse(raw_tag)
+    except version.InvalidVersion:
+        return raw_tag
+
+
+def _is_fork_or_prerelease_tag(raw_tag: str) -> bool:
+    lower = raw_tag.strip().lower()
+    return "-patchcraft." in lower or "-rc." in lower or "-test" in lower
+
 
 class CheckBinaryUpdates:
     def __init__(self, global_constants: constants.Constants) -> None:
@@ -29,8 +98,17 @@ class CheckBinaryUpdates:
             # Special builds will not have a proper version number
             self.binary_version = version.parse("0.0.0")
 
+        self.local_version: Union[str, version.Version] = self._resolve_local_version()
         self.latest_details = None
         self.last_error: Optional[str] = None
+
+    def _resolve_local_version(self) -> Union[str, version.Version]:
+        branch_ref = (self.constants.commit_info[0] or "").strip() if self.constants.commit_info else ""
+        if branch_ref.startswith("refs/tags/"):
+            tag = branch_ref.removeprefix("refs/tags/").strip()
+            if tag and parse_release_version(tag, allow_test_tag=True) is not None:
+                return tag
+        return self.binary_version
 
     @classmethod
     def should_auto_check(
@@ -83,40 +161,120 @@ class CheckBinaryUpdates:
         if self.constants.special_build is True:
             return False
 
-        return self._check_if_build_newer(version, self.binary_version)
+        return self._check_if_build_newer(version, self.local_version)
 
     def _check_if_build_newer(self, first_version: Union[str, version.Version], second_version: Union[str, version.Version]) -> bool:
         """
         Check if the first version is newer than the second version
 
         Parameters:
-            first_version_str (str): First version to compare against (generally local)
-            second_version_str (str): Second version to compare against (generally remote)
+            first_version (str | Version): First version to compare against (generally remote)
+            second_version (str | Version): Second version to compare against (generally local)
 
         Returns:
             bool: True if first version is newer, False if not
         """
 
-        if not isinstance(first_version, version.Version):
-            try:
-                first_version = version.parse(first_version)
-            except version.InvalidVersion:
-                # Special build > release build: assume special build is newer
-                return True
-
-        if not isinstance(second_version, version.Version):
-            try:
-                second_version = version.parse(second_version)
-            except version.InvalidVersion:
-                # Release build > special build: assume special build is newer
+        first_key = parse_release_version(first_version, allow_test_tag=False)
+        if first_key is None:
+            if is_test_release_tag(first_version if isinstance(first_version, str) else None):
                 return False
+            # Special build > release build: assume special build is newer
+            return True
 
-        if first_version == second_version:
-            if not (self.constants.commit_info[0] or "").startswith("refs/tags"):
+        second_key = parse_release_version(second_version, allow_test_tag=True)
+        if second_key is None:
+            # Release build > special build: assume special build is newer
+            return False
+
+        if first_key == second_key:
+            commit_branch = (self.constants.commit_info[0] or "") if self.constants.commit_info else ""
+            if not commit_branch.startswith("refs/tags"):
                 # Check for nightly builds
                 return True
 
-        return first_version > second_version
+        return first_key > second_key
+
+    def _preferred_pkg_names(self) -> tuple[str, ...]:
+        return (
+            ("OpenCore-Patcher-OCPBP.pkg", "OpenCore-Patcher.pkg")
+            if getattr(self.constants, "ocpbp_bundled_build", False)
+            else ("OpenCore-Patcher.pkg",)
+        )
+
+    def _build_release_details(self, release_data: dict, preferred_names: tuple[str, ...]) -> Optional[dict]:
+        raw_tag = release_data["tag_name"].strip()
+        assets_by_name = {}
+        for asset in release_data.get("assets") or []:
+            if isinstance(asset, dict) and asset.get("name"):
+                logging.info(f"Found asset: {asset['name']}")
+                assets_by_name[asset["name"]] = asset
+
+        changelog = (release_data.get("body") or "").split("## Asset Information")[0].strip()
+
+        for target_name in preferred_names:
+            asset = assets_by_name.get(target_name)
+            if asset is not None and asset.get("browser_download_url"):
+                return {
+                    "Name": asset["name"],
+                    "Version": _display_version(raw_tag),
+                    "Link": asset["browser_download_url"],
+                    "Github Link": f"{self.constants.repo_link}/releases/tag/{raw_tag}",
+                    "Changelog": changelog,
+                }
+        return None
+
+    def _check_releases_list(self, preferred_names: tuple[str, ...]) -> Optional[dict]:
+        list_api_url = getattr(
+            self.constants,
+            "repo_releases_list_api",
+            f"https://api.github.com/repos/{self.constants.repo_slug}/releases?per_page=10",
+        )
+        response = network_handler.NetworkUtilities().get(list_api_url)
+        if response is None:
+            self.last_error = "No response from update server"
+            return None
+
+        status_code = getattr(response, "status_code", None)
+        if isinstance(status_code, int) and status_code != 200:
+            self.last_error = f"HTTP {status_code}"
+            return None
+
+        try:
+            releases = response.json()
+        except (ValueError, requests.exceptions.RequestException) as error:
+            self.last_error = str(error)
+            return None
+
+        if not isinstance(releases, list):
+            self.last_error = "Invalid release metadata"
+            return None
+
+        best_key: Optional[tuple[version.Version, int, int]] = None
+        best_release: Optional[dict] = None
+        for release in releases:
+            if not isinstance(release, dict) or release.get("draft") is True:
+                continue
+            raw_tag = release.get("tag_name")
+            if not isinstance(raw_tag, str) or not raw_tag.strip() or is_test_release_tag(raw_tag):
+                continue
+            parsed_key = parse_release_version(raw_tag)
+            if parsed_key is None:
+                continue
+            if _pick_release_asset_url(release, preferred_names) is None:
+                continue
+            if best_key is None or parsed_key > best_key:
+                best_key = parsed_key
+                best_release = release
+
+        if best_release is None:
+            return None
+
+        if not self._check_if_build_newer(best_release["tag_name"].strip(), self.local_version):
+            return None
+
+        self.latest_details = self._build_release_details(best_release, preferred_names)
+        return self.latest_details
 
     def check_binary_updates(self, force: bool = False) -> Optional[dict]:
         """
@@ -136,6 +294,7 @@ class CheckBinaryUpdates:
             # We already checked
             return self.latest_details
 
+        preferred_names = self._preferred_pkg_names()
         release_api_url = getattr(self.constants, "repo_releases_api", REPO_LATEST_RELEASE_URL)
         response = network_handler.NetworkUtilities().get(release_api_url)
         if response is None:
@@ -143,6 +302,8 @@ class CheckBinaryUpdates:
             return None
 
         status_code = getattr(response, "status_code", None)
+        if isinstance(status_code, int) and status_code == 404:
+            return self._check_releases_list(preferred_names)
         if isinstance(status_code, int) and status_code != 200:
             self.last_error = f"HTTP {status_code}"
             return None
@@ -153,44 +314,24 @@ class CheckBinaryUpdates:
             self.last_error = str(error)
             return None
 
-        if not isinstance(data_set, dict) or "tag_name" not in data_set:
+        if not isinstance(data_set, dict) or not isinstance(data_set.get("tag_name"), str) or not data_set["tag_name"].strip():
             self.last_error = "Invalid release metadata"
             return None
 
-        # The release marked as latest will always be stable, and thus, have a proper version number
-        # But if not, let's not crash the program
-        try:
-            latest_remote_version = version.parse(data_set["tag_name"])
-        except version.InvalidVersion:
+        raw_tag = data_set["tag_name"].strip()
+        if is_test_release_tag(raw_tag):
+            return self._check_releases_list(preferred_names)
+
+        if parse_release_version(raw_tag) is None:
             self.last_error = "Invalid version tag"
             return None
 
-        if not self._check_if_build_newer(latest_remote_version, self.binary_version):
-            return None
+        if self._check_if_build_newer(raw_tag, self.local_version):
+            self.latest_details = self._build_release_details(data_set, preferred_names)
+            return self.latest_details
 
-        preferred_names = (
-            ("OpenCore-Patcher-OCPBP.pkg", "OpenCore-Patcher.pkg")
-            if getattr(self.constants, "ocpbp_bundled_build", False)
-            else ("OpenCore-Patcher.pkg",)
-        )
-        assets_by_name = {}
-        for asset in data_set.get("assets", []):
-            logging.info(f"Found asset: {asset['name']}")
-            assets_by_name[asset["name"]] = asset
-
-        changelog = (data_set.get("body") or "").split("## Asset Information")[0].strip()
-
-        for target_name in preferred_names:
-            asset = assets_by_name.get(target_name)
-            if asset is not None:
-                self.latest_details = {
-                    "Name": asset["name"],
-                    "Version": latest_remote_version,
-                    "Link": asset["browser_download_url"],
-                    "Github Link": f"{self.constants.repo_link}/releases/tag/{latest_remote_version}",
-                    "Changelog": changelog,
-                }
-                return self.latest_details
+        if isinstance(self.local_version, str) and _is_fork_or_prerelease_tag(self.local_version):
+            return self._check_releases_list(preferred_names)
 
         return None
 
@@ -216,8 +357,8 @@ def resolve_autopkg_assets_url(
     Resolve a reachable AutoPkg-Assets.pkg download URL in priority order:
       1. Exact tag / release URL configured on constants
       2. Nightly workflow artifact URL (nightly.link)
-      3. GitHub Releases API: latest stable release, then newest non-draft release
-         (including prereleases) carrying the requested asset.
+      3. GitHub Releases API: latest stable release, then newest non-draft,
+         non-test release (including prereleases) carrying the requested asset.
     """
     if prefer_ocpbp:
         direct_candidates = [
@@ -246,10 +387,11 @@ def resolve_autopkg_assets_url(
     if latest_resp is not None and getattr(latest_resp, "status_code", None) == 200:
         try:
             latest_data = latest_resp.json()
-            url = _pick_release_asset_url(latest_data, preferred_names)
-            if url:
-                logging.info(f"Resolved AutoPkg-Assets URL from latest release ({latest_data.get('tag_name')}): {url}")
-                return url
+            if isinstance(latest_data, dict) and not is_test_release_tag(latest_data.get("tag_name")):
+                url = _pick_release_asset_url(latest_data, preferred_names)
+                if url:
+                    logging.info(f"Resolved AutoPkg-Assets URL from latest release ({latest_data.get('tag_name')}): {url}")
+                    return url
         except (ValueError, requests.exceptions.RequestException):
             pass
 
@@ -268,6 +410,8 @@ def resolve_autopkg_assets_url(
             for target_name in preferred_names:
                 for release in releases:
                     if not isinstance(release, dict) or release.get("draft") is True:
+                        continue
+                    if is_test_release_tag(release.get("tag_name")):
                         continue
                     url = _pick_release_asset_url(release, (target_name,))
                     if url:

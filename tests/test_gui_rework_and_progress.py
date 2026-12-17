@@ -398,7 +398,16 @@ class AutoPkgResolutionAndWorkflowTests(unittest.TestCase):
                 "assets": [{"name": "AutoPkg-Assets.pkg", "browser_download_url": "https://example.com/draft.pkg"}],
             },
             {
-                "tag_name": "3.0.0-rc.5-patchcraft.5-ocpbp.1",
+                "tag_name": "3.0.0-angle-test.3",
+                "draft": False,
+                "prerelease": True,
+                "assets": [
+                    {"name": "AutoPkg-Assets.pkg", "browser_download_url": "https://example.com/test-std.pkg"},
+                    {"name": "AutoPkg-Assets-OCPBP.pkg", "browser_download_url": "https://example.com/test-ocpbp.pkg"},
+                ],
+            },
+            {
+                "tag_name": "3.0.0-patchcraft.7",
                 "draft": False,
                 "prerelease": True,
                 "assets": [

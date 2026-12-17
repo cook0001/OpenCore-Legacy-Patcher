@@ -469,18 +469,26 @@ class MainFrame(wx.Frame):
             on_back=None if first_launch else self.go_home,
         )
 
+    def _current_version_display(self) -> str:
+        branch_ref = (self.constants.commit_info[0] or "").strip() if self.constants.commit_info else ""
+        if branch_ref.startswith("refs/tags/"):
+            tag = branch_ref.removeprefix("refs/tags/").strip()
+            if tag:
+                return tag
+        nightly = " (Nightly)" if not branch_ref.startswith("refs/tags") else ""
+        return f"{self.constants.patcher_version}{nightly}"
+
     def _build_changelog_panel(self, oclp_url: str, oclp_version, oclp_github_url: str, oclp_changelog: str = None) -> WebContentPanel:
         changelog = oclp_changelog or gui_strings.MAIN_MENU["changelog_unavailable"]
 
         html_markdown = markdown2.markdown(changelog, extras=["tables"]).replace("<a href=", "<a target='_blank' href=")
-        nightly = " (Nightly)" if not (self.constants.commit_info[0] or "").startswith("refs/tags") else ""
         html_code = (
             f"<html><head><style>{css_data.updater_css}</style></head>"
             f"<body class='markdown-body'>{html_markdown}</body></html>"
         )
         subtitle = gui_strings.MAIN_MENU["update_available_desc"].format(
             new_version=oclp_version,
-            current_version=f"{self.constants.patcher_version}{nightly}",
+            current_version=self._current_version_display(),
         )
 
         def _on_nav(event):
@@ -647,7 +655,7 @@ class MainFrame(wx.Frame):
         self._available_update_info = None
         self.home_panel.set_available_update(None)
         wx.MessageBox(
-            gui_strings.MAIN_MENU["up_to_date_msg"].format(version=self.constants.patcher_version),
+            gui_strings.MAIN_MENU["up_to_date_msg"].format(version=self._current_version_display()),
             gui_strings.MAIN_MENU["up_to_date_title"],
             wx.OK | wx.ICON_INFORMATION,
             parent=self,
