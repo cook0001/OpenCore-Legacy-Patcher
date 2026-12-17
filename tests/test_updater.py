@@ -138,6 +138,108 @@ class CheckBinaryUpdatesTests(unittest.TestCase):
             updates.CheckBinaryUpdates.clear_skipped_version(settings=settings)
             self.assertFalse(updates.CheckBinaryUpdates.is_version_skipped("3.1.0", settings=settings))
 
+    def test_patchcraft_release_tag_parsing_ordering_and_test_filtering(self) -> None:
+        ordered = [
+            "2.5.1",
+            "3.0.0-rc.5",
+            "3.0.0",
+            "3.0.0-rc.5-patchcraft.1",
+            "3.0.0-rc.5-patchcraft.1-ocpbp.1",
+            "3.0.0-rc.5-patchcraft.6-ocpbp.1",
+            "3.0.0-patchcraft.7",
+            "3.0.0-patchcraft.8",
+            "3.0.1",
+            "3.1.0",
+        ]
+        parsed = [updates.parse_release_version(tag) for tag in ordered]
+        self.assertTrue(all(key is not None for key in parsed))
+        for earlier, later in zip(parsed, parsed[1:]):
+            self.assertLess(earlier, later)
+
+        self.assertTrue(updates.is_test_release_tag("3.0.0-angle-test.3"))
+        self.assertTrue(updates.is_test_release_tag("3.0.0-rc.5-patchcraft.6-ocpbp.1-angle-test.2"))
+        self.assertFalse(updates.is_test_release_tag("3.0.0-patchcraft.7"))
+        self.assertIsNone(updates.parse_release_version("3.0.0-angle-test.3"))
+        self.assertIsNotNone(updates.parse_release_version("3.0.0-angle-test.3", allow_test_tag=True))
+
+    def test_prerelease_fallback_upgrades_legacy_tag_to_simplified_patchcraft_and_skips_test_tags(self) -> None:
+        latest_404 = mock.MagicMock(status_code=404)
+        releases_ok = mock.MagicMock(status_code=200)
+        releases_ok.json.return_value = [
+            {
+                "tag_name": "3.0.0-angle-test.3",
+                "draft": False,
+                "prerelease": True,
+                "body": "Experimental ANGLE build",
+                "assets": [
+                    {"name": "OpenCore-Patcher.pkg", "browser_download_url": "https://example.com/angle.pkg"},
+                    {"name": "OpenCore-Patcher-OCPBP.pkg", "browser_download_url": "https://example.com/angle-ocpbp.pkg"},
+                ],
+            },
+            {
+                "tag_name": "3.0.0-patchcraft.8",
+                "draft": True,
+                "prerelease": True,
+                "assets": [{"name": "OpenCore-Patcher.pkg", "browser_download_url": "https://example.com/draft.pkg"}],
+            },
+            {
+                "tag_name": "3.0.0-patchcraft.7",
+                "draft": False,
+                "prerelease": True,
+                "body": "## Highlights\n- Simplified release tags\n\n## Asset Information\nSHA256: xyz",
+                "assets": [
+                    {"name": "OpenCore-Patcher.pkg", "browser_download_url": "https://example.com/pc7.pkg"},
+                    {"name": "OpenCore-Patcher-OCPBP.pkg", "browser_download_url": "https://example.com/pc7-ocpbp.pkg"},
+                ],
+            },
+            {
+                "tag_name": "3.0.0-rc.5-patchcraft.6-ocpbp.1",
+                "draft": False,
+                "prerelease": True,
+                "assets": [
+                    {"name": "OpenCore-Patcher.pkg", "browser_download_url": "https://example.com/pc6.pkg"},
+                    {"name": "OpenCore-Patcher-OCPBP.pkg", "browser_download_url": "https://example.com/pc6-ocpbp.pkg"},
+                ],
+            },
+        ]
+
+        # Legacy fork tag upgrades to 3.0.0-patchcraft.7 and OCPBP picks OCPBP asset without -ocpbp in tag
+        c_old = _make_constants("3.0.0", ocpbp=True)
+        c_old.commit_info = ("refs/tags/3.0.0-rc.5-patchcraft.6-ocpbp.1", "2026-12-13", "")
+        with mock.patch.object(updates.network_handler.NetworkUtilities, "get", side_effect=[latest_404, releases_ok]):
+            checker = updates.CheckBinaryUpdates(c_old)
+            details = checker.check_binary_updates()
+
+        self.assertIsNotNone(details)
+        self.assertEqual(details["Name"], "OpenCore-Patcher-OCPBP.pkg")
+        self.assertEqual(details["Version"], "3.0.0-patchcraft.7")
+        self.assertEqual(details["Link"], "https://example.com/pc7-ocpbp.pkg")
+        self.assertEqual(
+            details["Github Link"],
+            f"{c_old.repo_link}/releases/tag/3.0.0-patchcraft.7",
+        )
+        self.assertEqual(details["Changelog"], "## Highlights\n- Simplified release tags")
+        self.assertIsNone(checker.last_error)
+
+        # Already on 3.0.0-patchcraft.7 -> up to date (ignores 3.0.0-angle-test.3)
+        c_cur = _make_constants("3.0.0")
+        c_cur.commit_info = ("refs/tags/3.0.0-patchcraft.7", "2026-12-16", "")
+        with mock.patch.object(updates.network_handler.NetworkUtilities, "get", side_effect=[latest_404, releases_ok]):
+            checker_cur = updates.CheckBinaryUpdates(c_cur)
+            self.assertIsNone(checker_cur.check_binary_updates())
+            self.assertIsNone(checker_cur.last_error)
+
+        # Local experimental -test build is not downgraded to same-base 3.0.0-patchcraft.7,
+        # but is notified if a higher base release (3.1.0) ships.
+        c_test = _make_constants("3.0.0")
+        c_test.commit_info = ("refs/tags/3.0.0-angle-test.3", "2026-12-16", "")
+        with mock.patch.object(updates.network_handler.NetworkUtilities, "get", side_effect=[latest_404, releases_ok]):
+            checker_test = updates.CheckBinaryUpdates(c_test)
+            self.assertIsNone(checker_test.check_binary_updates())
+            self.assertIsNone(checker_test.last_error)
+            self.assertTrue(checker_test.check_if_newer("3.1.0"))
+            self.assertFalse(checker_test.check_if_newer("3.0.0-patchcraft.7"))
+
 
 class UpdatePanelTests(unittest.TestCase):
     def _make_panel_stub(self, ocpbp: bool = False):
