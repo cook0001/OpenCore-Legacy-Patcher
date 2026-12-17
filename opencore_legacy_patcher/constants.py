@@ -17,7 +17,7 @@ class Constants:
         # Patcher Versioning
         self.patcher_version:                 str = "3.0.0"  # OpenCore-Legacy-Patcher
         self.ocpbp_version:                   str = "0.0.1"  # OpenCore Post-Boot Patcher
-        self.patcher_support_pkg_version:     str = "2.0.9"  # PatcherSupportPkg
+        self.patcher_support_pkg_version:     str = "2.0.10"  # PatcherSupportPkg
         self.copyright_date:                  str = "Copyright © 2020-2026 Dortania and OpenCore Legacy Patcher contributors; Fork © 2026 Daniel Cook"
         self.patcher_name:                    str = "OpenCore Legacy Patcher"
 
