@@ -1,7 +1,10 @@
-# Supporting the patcher
+# Supporting this fork
 
-We have opened OpenCollective in order to manage donations as well as be transparent about where the donated money is going. If you want to support the patcher with money donation, you can do so below.
+PatchCraft builds of OpenCore Legacy Patcher are free with no paywalls. Optional support helps cover domain hosting, package mirrors, and build/test hardware for this independent fork:
 
-[OpenCollective](https://opencollective.com/opencore-legacy-patcher)
+- [GitHub Sponsors](https://github.com/sponsors/cook0001)
+- [Ko-fi](https://ko-fi.com/patchcraft)
+- [Ko-fi Commissions](https://ko-fi.com/patchcraft/commissions)
+- [patchcraft.dev/support](https://patchcraft.dev/support/)
 
-If you wish, you can also donate legacy hardware you don't need anymore as long as it makes sense logistically. In this case, reach out on the Discord server.
+This fork is maintained independently by Daniel Cook (`@cook0001`) and is not affiliated with or endorsed by Dortania or the upstream OpenCore Legacy Patcher maintainers.
