@@ -252,6 +252,13 @@ jobs:
         env:
           GH_TOKEN: ${{ github.token }}
         run: |
+          if [ -z "$ORG_MAC_DEVELOPER_ID_APPLICATION_IDENTITY" ]; then
+            EXISTING_ASSETS="$(gh release view "${{ github.ref_name }}" --json assets --jq '.assets | length' 2>/dev/null || echo 0)"
+            if [ "$EXISTING_ASSETS" -gt 0 ]; then
+              echo "Release ${{ github.ref_name }} already has ${EXISTING_ASSETS} asset(s) and CI signing is not configured; skipping unsigned upload to preserve signed/notarized assets."
+              exit 0
+            fi
+          fi
           gh release upload "${{ github.ref_name }}" \
             release_artifacts/OpenCore-Patcher.app.zip \
             release_artifacts/OpenCore-Patcher.pkg \
