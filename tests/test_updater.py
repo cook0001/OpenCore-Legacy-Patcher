@@ -57,7 +57,10 @@ class CheckBinaryUpdatesTests(unittest.TestCase):
         self.assertEqual(details["Version"], version.parse("3.1.0"))
         self.assertEqual(details["Changelog"], "## Release Notes\n- Fixed updater")
         self.assertIsNone(checker.last_error)
-        mock_get.assert_called_once_with(c.repo_releases_api)
+        mock_get.assert_called_once_with(
+            c.updates_proxy_latest_api,
+            headers={"Accept": "application/vnd.github+json", "User-Agent": "OpenCore-Legacy-Patcher/3.0.0"},
+        )
 
     def test_handles_empty_response_invalid_json_and_http_errors(self) -> None:
         c = _make_constants()

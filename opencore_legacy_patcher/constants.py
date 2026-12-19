@@ -30,6 +30,8 @@ class Constants:
         self.repo_link:                       str = f"https://github.com/{self.repo_slug}"
         self.repo_releases_api:               str = f"https://api.github.com/repos/{self.repo_slug}/releases/latest"
         self.repo_releases_list_api:          str = f"https://api.github.com/repos/{self.repo_slug}/releases?per_page=10"
+        self.updates_proxy_latest_api:        str = "https://updates.patchcraft.dev/oclp/releases/latest"
+        self.updates_proxy_list_api:          str = "https://updates.patchcraft.dev/oclp/releases"
         self.repo_branches_api:               str = f"https://api.github.com/repos/{self.repo_slug}/branches"
         self.installer_pkg_url:               str = f"{self.repo_link}/releases/download/{self.patcher_version}/AutoPkg-Assets.pkg"
         self.installer_pkg_url_nightly:       str = f"https://nightly.link/{self.repo_slug}/workflows/build-app-wxpython/main/AutoPkg-Assets.pkg.zip"

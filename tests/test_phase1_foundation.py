@@ -134,7 +134,10 @@ class RepoConstantsAndUpdatesTests(unittest.TestCase):
             details_std["Github Link"],
             "https://github.com/cook0001/OpenCore-Legacy-Patcher/releases/tag/3.1.0",
         )
-        mock_get.assert_called_once_with(c_std.repo_releases_api)
+        mock_get.assert_called_once_with(
+            c_std.updates_proxy_latest_api,
+            headers={"Accept": "application/vnd.github+json", "User-Agent": "OpenCore-Legacy-Patcher/3.0.0"},
+        )
 
         # OCPBP-bundled build picks OpenCore-Patcher-OCPBP.pkg
         c_ocpbp = constants.Constants()

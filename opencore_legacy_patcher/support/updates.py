@@ -224,13 +224,30 @@ class CheckBinaryUpdates:
                 }
         return None
 
+    def _updater_headers(self) -> dict[str, str]:
+        return {
+            "Accept": "application/vnd.github+json",
+            "User-Agent": f"OpenCore-Legacy-Patcher/{self.local_version}",
+        }
+
+    def _get_with_fallback(self, primary_url: Optional[str], fallback_url: str):
+        headers = self._updater_headers()
+        net = network_handler.NetworkUtilities()
+        if primary_url and primary_url != fallback_url:
+            resp = net.get(primary_url, headers=headers)
+            sc = getattr(resp, "status_code", None)
+            if resp is not None and sc is not None and (not isinstance(sc, int) or sc in (200, 404)):
+                return resp
+        return net.get(fallback_url, headers=headers)
+
     def _check_releases_list(self, preferred_names: tuple[str, ...]) -> Optional[dict]:
         list_api_url = getattr(
             self.constants,
             "repo_releases_list_api",
             f"https://api.github.com/repos/{self.constants.repo_slug}/releases?per_page=10",
         )
-        response = network_handler.NetworkUtilities().get(list_api_url)
+        proxy_list_url = getattr(self.constants, "updates_proxy_list_api", None)
+        response = self._get_with_fallback(proxy_list_url, list_api_url)
         if response is None:
             self.last_error = "No response from update server"
             return None
@@ -296,7 +313,8 @@ class CheckBinaryUpdates:
 
         preferred_names = self._preferred_pkg_names()
         release_api_url = getattr(self.constants, "repo_releases_api", REPO_LATEST_RELEASE_URL)
-        response = network_handler.NetworkUtilities().get(release_api_url)
+        proxy_latest_url = getattr(self.constants, "updates_proxy_latest_api", None)
+        response = self._get_with_fallback(proxy_latest_url, release_api_url)
         if response is None:
             self.last_error = "No response from update server"
             return None
