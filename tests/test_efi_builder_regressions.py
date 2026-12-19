@@ -21,7 +21,7 @@ install_linux_stubs_if_needed()
 
 from opencore_legacy_patcher import constants  # noqa: E402
 from opencore_legacy_patcher.detections import device_probe  # noqa: E402
-from opencore_legacy_patcher.efi_builder import acpi_builder, graphics_audio, support  # noqa: E402
+from opencore_legacy_patcher.efi_builder import acpi_builder, graphics_audio, misc, smbios, support, usb_map  # noqa: E402
 from opencore_legacy_patcher.efi_builder.networking import wireless  # noqa: E402
 
 
@@ -558,6 +558,96 @@ class EfiBuilderRegressionTests(unittest.TestCase):
             self.assertEqual(binary[0x2C15:0x2C1A], bytes.fromhex("e81e8b0900"))
             # Verify TX bounce stub uses rel32 je instead of signed-overflow rel8 74 8a
             self.assertEqual(binary[0x61E76:0x61E7C], bytes.fromhex("0f848b000000"))
+
+    def test_macpro61_fl1100_usb_quirks_and_device_mapper_override(self):
+        br13_path = "PciRoot(0x0)/Pci(0x1,0x0)/Pci(0x0,0x0)/Pci(0x1,0x0)"
+        xhc1_path = f"{br13_path}/Pci(0x0,0x0)"
+
+        with tempfile.TemporaryDirectory() as tmp:
+            c, config = _setup_temp_build_tree(tmp)
+            c.custom_model = "MacPro6,1"
+            c.computer = types.SimpleNamespace(
+                internal_keyboard_type="",
+                trackpad_type="",
+                pcie_webcam=False,
+            )
+            config["DeviceProperties"]["Add"][xhc1_path] = {"custom-prop": b"\xaa"}
+            config["NVRAM"]["Add"]["7C436110-AB2A-4BBB-A880-FE41995C9F82"]["boot-args"] = "keepsyms=1"
+
+            misc.BuildMiscellaneous("MacPro6,1", c, config)
+
+            # DeviceProperties on BR13@1 and XHC1@0 preserve existing keys
+            self.assertEqual(config["DeviceProperties"]["Add"][br13_path], {"pci-aspm-default": b"\x00\x00\x00\x00"})
+            self.assertEqual(
+                config["DeviceProperties"]["Add"][xhc1_path],
+                {
+                    "custom-prop": b"\xaa",
+                    "pci-aspm-default": b"\x00\x00\x00\x00",
+                    "pci-skip-rematch-reset": b"\x01\x00\x00\x00",
+                },
+            )
+
+            # usb-no-rtd3=1 added once and stays deduplicated on repeated runs
+            boot_args = config["NVRAM"]["Add"]["7C436110-AB2A-4BBB-A880-FE41995C9F82"]["boot-args"].split()
+            self.assertEqual(boot_args.count("usb-no-rtd3=1"), 1)
+            misc.BuildMiscellaneous("MacPro6,1", c, config)
+            boot_args_after = config["NVRAM"]["Add"]["7C436110-AB2A-4BBB-A880-FE41995C9F82"]["boot-args"].split()
+            self.assertEqual(boot_args_after.count("usb-no-rtd3=1"), 1)
+
+            # SMBIOS post-pass must preserve MacPro6,1-FL1100 without stamping "model" in both native and spoofed modes
+            smbios_builder = smbios.BuildSMBIOS("MacPro6,1", c, config)
+            smbios_builder.set_smbios()
+
+            for kext_name, expect_tahoe_keys in (("USB-Map.kext", False), ("USB-Map-Tahoe.kext", True)):
+                plist_path = c.kexts_path / kext_name / "Contents" / "Info.plist"
+                self.assertTrue(plist_path.is_file(), f"Missing {kext_name}")
+                with plist_path.open("rb") as f:
+                    plist = plistlib.load(f)
+                personalities = plist["IOKitPersonalities_x86_64"]
+
+                fl1100 = personalities["MacPro6,1-FL1100"]
+                self.assertEqual(fl1100["CFBundleIdentifier"], "com.apple.driver.usb.AppleUSBXHCIPCI")
+                self.assertEqual(fl1100["IOClass"], "AppleUSBXHCIFL1100")
+                self.assertEqual(fl1100["IOProviderClass"], "IOPCIDevice")
+                self.assertEqual(fl1100["IOPCIPrimaryMatch"], "0x11001b73")
+                self.assertEqual(fl1100["IOProbeScore"], 2000)
+                self.assertTrue(fl1100["IOPCITunnelCompatible"])
+                self.assertNotIn("IOPCIUseDeviceMapper", fl1100)
+                self.assertNotIn("model", fl1100)
+
+                xhc1 = personalities["MacPro6,1-XHC1"]
+                xhc1_ports = xhc1["IOProviderMergeProperties"]["ports"]
+                self.assertEqual(xhc1["model"], "MacPro6,1")
+                self.assertEqual(xhc1["IONameMatch"], "XHC1")
+                self.assertEqual("usb-port-type" in xhc1_ports["HS01"], expect_tahoe_keys)
+
+                smbios_builder._patch_usb_map(plist_path, "MacPro7,1", "Moderate")
+                with plist_path.open("rb") as f:
+                    spoofed_plist = plistlib.load(f)
+                spoofed = spoofed_plist["IOKitPersonalities_x86_64"]
+                self.assertNotIn("model", spoofed["MacPro6,1-FL1100"])
+                self.assertEqual(spoofed["MacPro6,1-XHC1"]["model"], "MacPro7,1")
+                self.assertEqual(spoofed["MacPro6,1-XHC1"]["IONameMatch"], "SHC1")
+
+            # Non-MacPro6,1 models must not receive MacPro6,1 FL1100 quirks
+            with tempfile.TemporaryDirectory() as tmp2:
+                c2, config2 = _setup_temp_build_tree(tmp2)
+                c2.custom_model = "iMac15,1"
+                c2.computer = types.SimpleNamespace(
+                    internal_keyboard_type="",
+                    trackpad_type="",
+                    pcie_webcam=False,
+                )
+                misc.BuildMiscellaneous("iMac15,1", c2, config2)
+                self.assertNotIn(br13_path, config2["DeviceProperties"]["Add"])
+                self.assertNotIn(xhc1_path, config2["DeviceProperties"]["Add"])
+                self.assertNotIn(
+                    "usb-no-rtd3=1",
+                    config2["NVRAM"]["Add"]["7C436110-AB2A-4BBB-A880-FE41995C9F82"]["boot-args"].split(),
+                )
+                with (c2.kexts_path / "USB-Map-Tahoe.kext" / "Contents" / "Info.plist").open("rb") as f:
+                    other_plist = plistlib.load(f)
+                self.assertNotIn("MacPro6,1-FL1100", other_plist["IOKitPersonalities_x86_64"])
 
 
 if __name__ == "__main__":

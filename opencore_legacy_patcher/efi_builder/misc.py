@@ -302,6 +302,9 @@ xw
 
         usb_map.BuildUSBMap(self.model, self.constants, self.config)
 
+        if self.model == "MacPro6,1":
+            self._macpro61_fl1100_handling()
+
         # Add UHCI/OHCI drivers
         # All Penryn Macs lack an internal USB hub to route USB 1.1 devices to the EHCI controller
         # And MacPro4,1, MacPro5,1 and Xserve3,1 are the only post-Penryn Macs that lack an internal USB hub
@@ -324,6 +327,33 @@ xw
             support.BuildSupport(self.model, self.constants, self.config).get_kext_by_bundle_path("USB1.1-Injector.kext/Contents/PlugIns/AppleUSBOHCIPCI.kext")["Enabled"] = True
             support.BuildSupport(self.model, self.constants, self.config).get_kext_by_bundle_path("USB1.1-Injector.kext/Contents/PlugIns/AppleUSBUHCI.kext")["Enabled"] = True
             support.BuildSupport(self.model, self.constants, self.config).get_kext_by_bundle_path("USB1.1-Injector.kext/Contents/PlugIns/AppleUSBUHCIPCI.kext")["Enabled"] = True
+
+
+    def _macpro61_fl1100_handling(self) -> None:
+        """
+        MacPro6,1 Fresco Logic FL1100 (XHC1) stability handler.
+
+        Disables ASPM L0s/L1 on the PLX PEX8723 downstream port (BR13@1) and
+        FL1100 endpoint (XHC1@0), skips rematch hardware resets on child detach,
+        and disables xHCI runtime D3 so FL1100 does not drop off PCIe (0xFFFF)
+        into IOPCIDeviceDeadOnRestore.
+        """
+
+        logging.info("- Applying MacPro6,1 FL1100 USB 3.0 link and power quirks")
+        br13_path = "PciRoot(0x0)/Pci(0x1,0x0)/Pci(0x0,0x0)/Pci(0x1,0x0)"
+        xhc1_path = f"{br13_path}/Pci(0x0,0x0)"
+
+        add_props = self.config["DeviceProperties"]["Add"]
+        add_props.setdefault(br13_path, {})["pci-aspm-default"] = binascii.unhexlify("00000000")
+        add_props.setdefault(xhc1_path, {}).update({
+            "pci-aspm-default": binascii.unhexlify("00000000"),
+            "pci-skip-rematch-reset": binascii.unhexlify("01000000"),
+        })
+
+        nvram_boot = self.config["NVRAM"]["Add"]["7C436110-AB2A-4BBB-A880-FE41995C9F82"]
+        boot_args = nvram_boot.get("boot-args", "")
+        if not any(arg == "usb-no-rtd3" or arg.startswith("usb-no-rtd3=") for arg in boot_args.split()):
+            nvram_boot["boot-args"] = f"{boot_args} usb-no-rtd3=1".strip()
 
 
     def _debug_handling(self) -> None:
