@@ -530,6 +530,35 @@ class EfiBuilderRegressionTests(unittest.TestCase):
                 self.assertEqual(dp4.get(k), v)
             self.assertNotIn("PciRoot(0x0)/Pci(0x3,0x0)/Pci(0x0,0x0)", config4["DeviceProperties"]["Add"])
 
+    def test_atheros_tahoe_v102_edma_rx_and_tx_patches_present(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            c, config = _setup_temp_build_tree(tmp)
+            c.custom_model = "iMac12,1"
+            c.computer = types.SimpleNamespace(wifi=None)
+
+            self.assertEqual(c.airport_atheros_tahoe_version, "1.0.2")
+            self.assertTrue(c.airport_atheros_tahoe_path.is_file())
+
+            wireless.BuildWirelessNetworking("iMac12,1", c, config)
+
+            ath_entry = next(
+                k for k in config["Kernel"]["Add"]
+                if k.get("BundlePath") == "AirPortAtheros40-Tahoe.kext"
+            )
+            self.assertTrue(ath_entry["Enabled"])
+            self.assertEqual(ath_entry["MinKernel"], "25.0.0")
+
+            with zipfile.ZipFile(c.airport_atheros_tahoe_path, "r") as zf:
+                binary = zf.read("AirPortAtheros40-Tahoe.kext/Contents/MacOS/AirPortAtheros40")
+
+            # Verify EDMA RX bounce hooks and restored _ath_rx_handler+0x216 instruction
+            self.assertEqual(binary[0x20E0:0x20E6], bytes.fromhex("e83b96090090"))
+            self.assertEqual(binary[0x2585:0x258C], bytes.fromhex("458bb584360000"))
+            self.assertEqual(binary[0x2634:0x2639], bytes.fromhex("e88e900900"))
+            self.assertEqual(binary[0x2C15:0x2C1A], bytes.fromhex("e81e8b0900"))
+            # Verify TX bounce stub uses rel32 je instead of signed-overflow rel8 74 8a
+            self.assertEqual(binary[0x61E76:0x61E7C], bytes.fromhex("0f848b000000"))
+
 
 if __name__ == "__main__":
     unittest.main()
