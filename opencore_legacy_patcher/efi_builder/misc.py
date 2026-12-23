@@ -387,3 +387,40 @@ xw
         support.BuildSupport(self.model, self.constants, self.config).enable_kext("AppleKeyStore-Tahoe.kext", self.constants.t1_key_store_tahoe_version, self.constants.t1_key_store_tahoe_path)
         support.BuildSupport(self.model, self.constants, self.config).enable_kext("AppleCredentialManager.kext", self.constants.t1_credential_version, self.constants.t1_credential_path)
         support.BuildSupport(self.model, self.constants, self.config).enable_kext("KernelRelayHost.kext", self.constants.kernel_relay_version, self.constants.kernel_relay_path)
+
+        # AppleKeyStore-Tahoe 1.3.0 (Ventura 13.6 base) Tahoe ABI fixes:
+        # - Route booted APFS volume handle (-6) to local SKS instead of T1 sepOS
+        # - Accept Tahoe 5-scalar sel 0x0c (unlock_bag) and 12-scalar sel 0x0f (change_secret) inputs
+        # - Pad sel 0x39 (remote_peer_get_state) 4-key DER dicts with pub/pkcv for Apple Watch Auto Unlock
+        # - Emit lock-state notification after successful unlock_the_device (fixes grey widgets after long lock)
+        if self.constants.t1_key_store_tahoe_version == "1.3.0":
+            aks_patch_comments = (
+                "Route AppleKeyStore-Tahoe 1.3.0 booted volume (-6) in get_device_state to local SKS",
+                "Route AppleKeyStore-Tahoe 1.3.0 booted volume (-6) in get_device_state_gated to local SKS",
+                "Route AppleKeyStore-Tahoe 1.3.0 booted volume (-6) in change_lock_state to local SKS",
+                "Allow AppleKeyStore-Tahoe 1.3.0 sel 0x0c (unlock_bag) Tahoe 5-scalar input",
+                "Allow AppleKeyStore-Tahoe 1.3.0 sel 0x0f (change_secret) Tahoe 12-scalar input",
+                "Pad AppleKeyStore-Tahoe 1.3.0 sel 0x39 (remote_peer_get_state) Tahoe DER hook",
+                "Pad AppleKeyStore-Tahoe 1.3.0 sel 0x39 (remote_peer_get_state) Tahoe DER helper",
+                "Notify lock state change after AppleKeyStore-Tahoe 1.3.0 unlock_the_device",
+            )
+            enabled_count = 0
+            for comment in aks_patch_comments:
+                aks_patch = support.BuildSupport.get_item_by_kv(self.config["Kernel"]["Patch"], "Comment", comment)
+                if aks_patch:
+                    aks_patch["Enabled"] = True
+                    enabled_count += 1
+            if enabled_count:
+                logging.info(f"- Enabled {enabled_count} AppleKeyStore-Tahoe 1.3.0 compatibility patches")
+
+        # AppleCredentialManager 1.0.0 (Ventura 13.6 base) rejects Tahoe param 0x0e
+        # (1-byte transport encryption version) in T208Emu_InterceptCommand -> _checkParameter() with -3.
+        if self.constants.t1_credential_version == "1.0.0":
+            acm_patch = support.BuildSupport.get_item_by_kv(
+                self.config["Kernel"]["Patch"],
+                "Comment",
+                "Allow AppleCredentialManager 1.0.0 Tahoe param 0x0e (transport encryption version)",
+            )
+            if acm_patch:
+                acm_patch["Enabled"] = True
+                logging.info("- Enabled AppleCredentialManager 1.0.0 Tahoe param 0x0e compatibility patch")
