@@ -372,8 +372,12 @@ class PatchSysVolume:
             return
 
         self._clean_skylight_plugins()
+        self._clean_legacy_wireless_coexistence()
         self._delete_nonmetal_enforcement()
         self._delete_nonmetal_defaults()
+        sys_patch_helpers.SysPatchHelpers(self.constants).unlock_window_server_caching(
+            target_data_mount=self.mount_location_data if self.is_offline_target else None,
+        )
 
         kernelcache.KernelCacheSupport(
             mount_location_data=self.mount_location_data,
@@ -489,6 +493,14 @@ class PatchSysVolume:
         if (Path(self.mount_application_support) / Path("SkyLightPlugins/")).exists():
             logging.info("- Found SkylightPlugins folder, removing old plugins")
             subprocess_wrapper.run_as_root_and_verify(["/bin/rm", "-Rf", f"{self.mount_application_support}/SkyLightPlugins"], stdout=subprocess.PIPE, stderr=subprocess.STDOUT)
+
+
+    def _clean_legacy_wireless_coexistence(self) -> None:
+        """
+        Remove Modern Wireless coexistence daemon artifacts from Data volume
+        """
+        remove_file(f"{self.mount_location_data}/Library/LaunchDaemons", "org.oclp.legacycoexd.plist")
+        remove_file(f"{self.mount_location_data}/Library/PrivilegedHelperTools", "legacycoexd")
 
 
     def _delete_nonmetal_enforcement(self) -> None:
@@ -687,6 +699,14 @@ class PatchSysVolume:
 
                         if self.is_offline_target and destination_folder_path.endswith("/Library/Extensions") and not Path(destination_folder_path).exists():
                             subprocess_wrapper.run_as_root(["/bin/mkdir", "-p", destination_folder_path], stdout=subprocess.PIPE, stderr=subprocess.STDOUT)
+                        elif (
+                            method_install in (PatchType.OVERWRITE_DATA_VOLUME, PatchType.MERGE_DATA_VOLUME)
+                            and destination_folder_path.endswith(("/Library/PrivilegedHelperTools", "/Library/LaunchDaemons"))
+                            and not Path(destination_folder_path).exists()
+                        ):
+                            subprocess_wrapper.run_as_root(["/bin/mkdir", "-p", destination_folder_path], stdout=subprocess.PIPE, stderr=subprocess.STDOUT)
+                            if destination_folder_path.endswith("/Library/PrivilegedHelperTools"):
+                                subprocess_wrapper.run_as_root(["/bin/chmod", "1755", destination_folder_path], stdout=subprocess.PIPE, stderr=subprocess.STDOUT)
 
                         install_new_file(source_folder_path, destination_folder_path, install_file, method_install)
 
@@ -701,22 +721,19 @@ class PatchSysVolume:
                         target_data_mount=self.mount_location_data if self.is_offline_target else None,
                     )
 
-        polaris_metal_patched = (
-            "AMD Polaris" in required_patches
-            and "AMDMTLBronzeDriver.bundle" in required_patches["AMD Polaris"]
-            .get(PatchType.OVERWRITE_SYSTEM_VOLUME, {})
-            .get("/System/Library/Extensions", {})
-        )
-        if any(x in required_patches for x in ["AMD Legacy GCN", "AMD Vega", "AMD Navi"]) or polaris_metal_patched:
-            helpers.disable_window_server_caching(
-                target_data_mount=self.mount_location_data if self.is_offline_target else None,
-                detected_os=self._target_os,
-            )
+        target_data_mount = self.mount_location_data if self.is_offline_target else None
+        if any(x in required_patches for x in ("AMD Legacy GCN", "AMD Legacy GCN Extended", "AMD Polaris", "AMD Vega", "AMD Navi")):
+            helpers.unlock_window_server_caching(target_data_mount=target_data_mount)
+
+        drivers = {
+            name
+            for patch in required_patches.values()
+            for name in patch.get(PatchType.OVERWRITE_SYSTEM_VOLUME, {}).get("/System/Library/Extensions", {})
+        }
+        helpers.clear_amd_shader_caches(drivers, target_data_mount=target_data_mount)
 
         if "Intel Broadwell" in required_patches or "Metal 3802 Common" in required_patches:
-            helpers.clear_graphics_caches(
-                target_data_mount=self.mount_location_data if self.is_offline_target else None,
-            )
+            helpers.clear_graphics_caches(target_data_mount=target_data_mount)
 
         self._write_patchset(required_patches)
 
@@ -855,9 +872,15 @@ class PatchSysVolume:
         if "Intel Sandy Bridge" in required_patches:
             sys_patch_helpers.SysPatchHelpers(self.constants).snb_board_id_patch(source_files_path)
 
-        # Fix Broadwell IGC HalfPromotion and Gen8 i16 texture coordinate handling in 12.5 libigc.dylib
+        # Fix Broadwell IGC HalfPromotion, Gen8 i16 texture coordinates, and stack-call spill lowering
         if "Intel Broadwell" in required_patches:
-            sys_patch_helpers.SysPatchHelpers(self.constants).bdw_igc_patch(source_files_path)
+            bdw_shared_ver = (
+                required_patches["Intel Broadwell"]
+                .get(PatchType.OVERWRITE_SYSTEM_VOLUME, {})
+                .get("/System/Library/Extensions", {})
+                .get("AppleIntelGraphicsShared.bundle", "12.7.6")
+            )
+            sys_patch_helpers.SysPatchHelpers(self.constants).bdw_igc_patch(source_files_path, bundle_version=bdw_shared_ver)
 
         # Fix 12.5-25 AMD Vega/Navi IOConnectCallMethod selectors for 12.5-23.4 kexts
         if self._target_os >= os_data.os_data.tahoe and ("AMD Vega" in required_patches or "AMD Navi" in required_patches):

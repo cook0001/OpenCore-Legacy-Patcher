@@ -17,7 +17,7 @@ class Constants:
         # Patcher Versioning
         self.patcher_version:                 str = "3.0.0"  # OpenCore-Legacy-Patcher
         self.ocpbp_version:                   str = "0.0.1"  # OpenCore Post-Boot Patcher
-        self.patcher_support_pkg_version:     str = "2.0.10"  # PatcherSupportPkg
+        self.patcher_support_pkg_version:     str = "2.0.12"  # PatcherSupportPkg
         self.copyright_date:                  str = "Copyright © 2020-2026 Dortania and OpenCore Legacy Patcher contributors; Fork © 2026 Daniel Cook"
         self.patcher_name:                    str = "OpenCore Legacy Patcher"
 
@@ -96,10 +96,10 @@ class Constants:
         self.i210_version:             str = "1.0.0"  # CatalinaIntelI210Ethernet
         self.corecaptureelcap_version: str = "1.0.2"  # corecaptureElCap
         self.io80211elcap_version:     str = "2.0.1"  # IO80211ElCap
-        self.io80211legacy_version:    str = "1.0.0"  # IO80211FamilyLegacy (Ventura)
-        self.ioskywalk_version:        str = "1.2.0"  # IOSkywalkFamily (Ventura)
+        self.io80211legacy_version:    str = "1.0.1"  # IO80211FamilyLegacy (Ventura)
+        self.ioskywalk_version:        str = "1.2.1"  # IOSkywalkFamily (Ventura)
         self.airport_atheros_tahoe_version: str = "1.0.2"
-        self.airport_brcmnic_tahoe_version: str = "1.0.0"
+        self.airport_brcmnic_tahoe_version: str = "1.0.1"
         self.bigsursdxc_version:       str = "1.0.0"  # BigSurSDXC
         self.monterey_ahci_version:    str = "1.0.0"  # CatalinaAHCI
 
@@ -108,6 +108,7 @@ class Constants:
 
         ## Dortania
         ## https://github.com/dortania
+        self.legacy_wifi_compat_version:     str = "1.0.0"  # LegacyWiFiCompat
         self.backlight_injector_version:     str = "1.1.0"  # BacklightInjector
         self.backlight_injectorA_version:    str = "1.0.0"  # BacklightInjector (iMac9,1)
         self.smcspoof_version:               str = "1.0.0"  # SMC-Spoof
@@ -554,6 +555,10 @@ class Constants:
     @property
     def io80211elcap_path(self):
         return self.payload_kexts_path / Path(f"Wifi/IO80211ElCap-v{self.io80211elcap_version}.zip")
+
+    @property
+    def legacy_wifi_compat_path(self):
+        return self.payload_kexts_path / Path(f"Wifi/LegacyWiFiCompat-v{self.legacy_wifi_compat_version}.zip")
 
     @property
     def io80211legacy_path(self):

@@ -242,9 +242,9 @@ class SysPatchHelpers:
         data[dataoff:dataoff + datasize] = superblob.ljust(datasize, b"\x00")
 
 
-    def bdw_igc_patch(self, source_files_path: Union[str, Path]) -> None:
+    def bdw_igc_patch(self, source_files_path: Union[str, Path], bundle_version: str = "12.7.6") -> None:
         """
-        Apply Broadwell (Gen8) compiler fixes to Monterey 12.5 libigc.dylib:
+        Apply Broadwell (Gen8) compiler fixes to Monterey libigc.dylib:
 
         1. IGC::HalfPromotion::visitCallInst (0x1d40f0): replaces the broken
            Function::HasLLVMReservedName test (testb $0x20, 0x21(%rdi)), which
@@ -252,7 +252,7 @@ class SysPatchHelpers:
            handleGenIntrinsic, with Function::IntID != 0 (cmpl $0x0, 0x24(%rdi)).
 
         2. AIR::AirFunctionBuilder::CreateAirReadTexture / CreateAirWriteTexture:
-           Monterey 12.5 predates Metal 3.0 ushort (i16) texture coordinates and
+           Monterey predates Metal 3.0 ushort (i16) texture coordinates and
            passes i16 coords/array/face/sample/lod directly into Gen8 sample ld
            and Typed Surface Read/Write messages (which have no 16-bit coord
            encoding on Gen8, causing invalid MsgLen payloads, uninitialized M8
@@ -269,7 +269,7 @@ class SysPatchHelpers:
            Gated on _getGenxPlatform() < 2 in __TEXT cave 0x29A0, lowers
            stack-call saves to 1-GRF mov r127 + send r126 (mlen=2) via SR.
         """
-        path = Path(source_files_path) / "12.5/System/Library/Extensions/AppleIntelGraphicsShared.bundle/Contents/MacOS/libigc.dylib"
+        path = Path(source_files_path) / bundle_version / "System/Library/Extensions/AppleIntelGraphicsShared.bundle/Contents/MacOS/libigc.dylib"
         if not path.exists():
             logging.info(f"Error: Could not find {path}")
             raise Exception("Failed to find libigc.dylib, cannot patch!!!")
@@ -289,7 +289,7 @@ class SysPatchHelpers:
             match_count = data.count(hp_orig)
             if match_count != 1:
                 raise Exception(f"Unexpected IGC HalfPromotion::visitCallInst signature count ({match_count}) in {path}")
-            logging.info("- Patching 12.5 libigc.dylib IGC::HalfPromotion::visitCallInst for Broadwell")
+            logging.info(f"- Patching {bundle_version} libigc.dylib IGC::HalfPromotion::visitCallInst for Broadwell")
             offset = data.find(hp_orig)
             data[offset:offset + len(hp_orig)] = hp_patched
             modified = True
@@ -379,7 +379,7 @@ class SysPatchHelpers:
                 if data[off:off + len(orig)] != orig:
                     raise Exception(f"Unexpected {site_name} bytes at 0x{off:x} in {path}")
 
-            logging.info(f"- Patching 12.5 libigc.dylib {label} for Broadwell")
+            logging.info(f"- Patching {bundle_version} libigc.dylib {label} for Broadwell")
             data[cave_offset:cave_offset + len(cave_bytes)] = cave_bytes
             for off, _, pat in hooks:
                 data[off:off + len(pat)] = pat
@@ -617,43 +617,82 @@ class SysPatchHelpers:
         return False
 
 
-    def disable_window_server_caching(
+    def unlock_window_server_caching(
         self,
         target_data_mount: Optional[Union[str, Path]] = None,
-        detected_os: Optional[int] = None,
-    ):
+    ) -> None:
         """
-        Disable WindowServer's asset caching
-
-        On legacy GCN GPUs, the WindowServer cache generated creates
-        corrupted Opaque shaders.
-
-        To work-around this, we disable WindowServer caching
-        And force macOS into properly generating the Opaque shaders
+        Clear legacy uchg write locks placed on WindowServer cache/temp directories
+        by earlier OCLP builds before migrating to targeted AMD shader cache clearing.
         """
-
-        target_os = detected_os if detected_os is not None else self.constants.detected_os
-        if target_os < os_data.os_data.ventura:
+        data_root = (
+            Path(target_data_mount)
+            if (target_data_mount and str(target_data_mount) not in ("", "/"))
+            else Path("/")
+        )
+        var_folders = data_root / "private/var/folders"
+        if not var_folders.is_dir():
             return
 
-        if target_data_mount and str(target_data_mount) not in ("", "/"):
-            logging.info("Clearing offline WindowServer caches (runtime chflags uchg deferred to first boot)")
-            var_folders = Path(target_data_mount) / "private/var/folders"
-            if var_folders.is_dir():
-                for cache_dir in var_folders.glob("*/*/C/WindowServer/com.apple.WindowServer"):
-                    subprocess_wrapper.run_as_root(["/bin/rm", "-rf", str(cache_dir)], stdout=subprocess.PIPE, stderr=subprocess.STDOUT)
+        subprocess_wrapper.run_as_root(
+            [
+                "/usr/bin/find",
+                "-P",
+                str(var_folders),
+                "-mindepth", "4",
+                "-maxdepth", "4",
+                "-type", "d",
+                "(",
+                "-path", f"{var_folders}/*/*/C/WindowServer",
+                "-o", "-path", f"{var_folders}/*/*/T/WindowServer",
+                ")",
+                "-exec", "/usr/bin/chflags", "nouchg", "{}", "+",
+            ],
+            stdout=subprocess.PIPE,
+            stderr=subprocess.STDOUT,
+        )
+
+
+    def clear_amd_shader_caches(
+        self,
+        drivers: set[str],
+        target_data_mount: Optional[Union[str, Path]] = None,
+    ) -> None:
+        """
+        Clear preexisting AMD shader caches
+
+        The newer shaders on disk do not work with Monterey's shader format
+        and will crash the MTLDriver, delete them so that we can generate
+        them for the Monterey drivers
+        """
+        groups = {
+            "AMDMTLBronzeDriver.bundle":      "400[0-5]",
+            "AMDRadeonX5000MTLDriver.bundle": "500[0-2]",
+            "AMDRadeonX6000MTLDriver.bundle": "600[0-5]",
+        }
+        architectures = "|".join(group for driver, group in groups.items() if driver in drivers)
+        if not architectures:
             return
 
-        logging.info("Disabling WindowServer Caching")
-        # Invoke via 'bash -c' to resolve pathing
-        subprocess_wrapper.run_as_root(["/bin/bash", "-c", "/bin/rm -rf /private/var/folders/*/*/C/WindowServer/com.apple.WindowServer"])
-        # Unlock any T/WindowServer temp directories previously locked by the broader wildcard
-        subprocess_wrapper.run_as_root(["/bin/bash", "-c", "/usr/bin/chflags nouchg /private/var/folders/*/*/T/WindowServer 2>/dev/null || true"])
-        # Disable writing to WindowServer cache folder only (not T/WindowServer TMPDIR)
-        subprocess_wrapper.run_as_root(["/bin/bash", "-c", "/usr/bin/chflags uchg /private/var/folders/*/*/C/WindowServer"])
-        # Reference:
-        #   To reverse write lock:
-        #   'chflags nouchg /private/var/folders/*/*/C/WindowServer'
+        data_root = (
+            Path(target_data_mount)
+            if (target_data_mount and str(target_data_mount) not in ("", "/"))
+            else Path("/")
+        )
+        var_folders = data_root / "private/var/folders"
+        if not var_folders.is_dir():
+            return
+
+        logging.info("Clearing AMD Metal shader caches")
+        result = subprocess_wrapper.run_as_root([
+            "/usr/bin/find", "-P", "-E", str(var_folders),
+            "-maxdepth", "9", "-type", "f",
+            "-regex", f".*/C/([^/]+/)*com[.]apple[.]metal/16777236_({architectures})/functions[.](data|list)",
+            "-delete",
+        ], stdout=subprocess.PIPE, stderr=subprocess.STDOUT)
+        if result.returncode != 0:
+            logging.warning("Could not clear all AMD shader caches")
+            subprocess_wrapper.log(result)
 
 
     def clear_graphics_caches(

@@ -47,6 +47,7 @@ def _make_constants_for_host(model: str = "MacPro6,1", gpus=None) -> constants.C
         reported_model=model,
         reported_board_id="Mac-F60DEB81FF30ACF6",
         rosetta_active=False,
+        cpu=types.SimpleNamespace(leafs=["SSE4.2"]),
         gpus=gpus or [],
         wifi=None,
         ethernet=[],
@@ -190,7 +191,9 @@ class HardwarePatchsetDetectionOfflineTests(unittest.TestCase):
 
         cases = (
             ("oclp_241", {"OpenCore Legacy Patcher": "v2.4.1", "Modern Wireless": {"Placeholder": True}}, True, False),
-            ("oclp_251", {"OpenCore Legacy Patcher": "v2.5.1", "Modern Wireless Common": {"Placeholder": True}}, False, True),
+            ("oclp_251_common", {"OpenCore Legacy Patcher": "v2.5.1", "Modern Wireless Common": {"Placeholder": True}}, True, False),
+            ("oclp_251_extended", {"OpenCore Legacy Patcher": "v2.5.1", "Modern Wireless Extended": {"Placeholder": True}}, True, False),
+            ("coexistence", {"OpenCore Legacy Patcher": "v3.0.0", "Modern Wireless Coexistence": {"Placeholder": True}}, False, True),
         )
         for label, manifest, expected_blocked, expected_can_patch in cases:
             with self.subTest(label=label), tempfile.TemporaryDirectory() as tmp:
@@ -231,14 +234,13 @@ class HardwarePatchsetDetectionOfflineTests(unittest.TestCase):
                         target_root=sys_root,
                         target_data=data_root,
                     )
-                    self.assertTrue(det._already_has_networking_patches())
                     self.assertEqual(
                         det.device_properties[HardwarePatchsetValidation.REPATCHING_NOT_SUPPORTED],
                         expected_blocked,
                     )
                     self.assertEqual(det.can_patch, expected_can_patch)
 
-    def test_missing_network_keeps_non_network_patches_when_modern_wireless_common_installed(self):
+    def test_missing_network_keeps_non_network_patches_for_modern_wireless_coexistence(self):
         with tempfile.TemporaryDirectory() as tmp:
             sys_root = Path(tmp) / "TargetSys"
             data_root = Path(tmp) / "TargetData"
@@ -253,7 +255,7 @@ class HardwarePatchsetDetectionOfflineTests(unittest.TestCase):
             )
             _write_plist(
                 sys_root / "System/Library/CoreServices/OpenCore-Legacy-Patcher.plist",
-                {"OpenCore Legacy Patcher": "v2.5.1", "Modern Wireless Common": {"Placeholder": True}},
+                {"OpenCore Legacy Patcher": "v3.0.0", "Modern Wireless Coexistence": {"Placeholder": True}},
             )
 
             gpu = device_probe.AMD(vendor_id=0x1002, device_id=0x6798, class_code=0x030000)
@@ -279,9 +281,9 @@ class HardwarePatchsetDetectionOfflineTests(unittest.TestCase):
                     target_root=sys_root,
                     target_data=data_root,
                 )
-                self.assertTrue(det._already_has_networking_patches())
                 self.assertTrue(det.device_properties[HardwarePatchsetValidation.MISSING_NETWORK_CONNECTION])
                 self.assertTrue(det.device_properties.get("Graphics: AMD Legacy GCN"))
+                self.assertTrue(det.device_properties.get("Networking: Modern Wireless Coexistence"))
                 self.assertFalse(det.can_patch)
 
 
@@ -432,10 +434,15 @@ class SysPatchHelpersAndAutoPatcherTests(unittest.TestCase):
                 self.assertTrue((sys_mount / "private/etc/rc.server").is_file())
                 self.assertFalse(any("--install" in x for x in cmds))
 
-                # 3. WindowServer cleanup without chflags uchg
-                helpers.disable_window_server_caching(target_data_mount=data_mount, detected_os=os_data.os_data.tahoe.value)
-                self.assertFalse(ws_dir.exists())
-                self.assertFalse(any("chflags" in " ".join(x) for x in cmds))
+                # 3. Target-scoped AMD shader cache cleanup and legacy WindowServer unlock without chflags uchg
+                helpers.unlock_window_server_caching(target_data_mount=data_mount)
+                helpers.clear_amd_shader_caches({"AMDMTLBronzeDriver.bundle"}, target_data_mount=data_mount)
+                find_cmds = [x for x in cmds if x[0] == "/usr/bin/find"]
+                self.assertEqual(len(find_cmds), 2)
+                self.assertTrue(all(str(data_mount / "private/var/folders") in cmd for cmd in find_cmds))
+                self.assertTrue(any("nouchg" in cmd for cmd in find_cmds))
+                self.assertTrue(any("16777236_(400[0-5])" in " ".join(cmd) for cmd in find_cmds))
+                self.assertFalse(any("uchg" in cmd for cmd in find_cmds))
 
             # 4. Plist fallback when payload_path is not writable
             with mock.patch("opencore_legacy_patcher.sys_patch.sys_patch_helpers.os.access", return_value=False):
@@ -456,13 +463,11 @@ class SysPatchHelpersAndAutoPatcherTests(unittest.TestCase):
             self.assertEqual(pdata["OS Version"], "25.0 (25A100)")
             shutil.rmtree(helpers.last_generated_plist_path.parent, ignore_errors=True)
 
-    def test_disable_window_server_caching_scopes_to_cache_dir_only(self):
+    def test_amd_shader_cache_clearing_and_windowserver_unlock_target_scoping(self):
         with tempfile.TemporaryDirectory() as tmp:
             data_mount = Path(tmp) / "TargetData"
-            ws_cache = data_mount / "private/var/folders/aa/bb/C/WindowServer/com.apple.WindowServer"
-            ws_tmp = data_mount / "private/var/folders/aa/bb/T/WindowServer/com.apple.WindowServer"
-            ws_cache.mkdir(parents=True)
-            ws_tmp.mkdir(parents=True)
+            var_folders = data_mount / "private/var/folders"
+            var_folders.mkdir(parents=True)
 
             c = _make_constants_for_host()
             c.detected_os = os_data.os_data.tahoe.value
@@ -472,22 +477,31 @@ class SysPatchHelpersAndAutoPatcherTests(unittest.TestCase):
 
             def fake_rar(cmd, *args, **kwargs):
                 cmds.append([str(x) for x in cmd])
-                if cmd[0] == "/bin/rm":
-                    shutil.rmtree(cmd[-1], ignore_errors=True)
                 return subprocess.CompletedProcess(cmd, 0, stdout=b"", stderr=b"")
 
             with mock.patch("opencore_legacy_patcher.sys_patch.sys_patch_helpers.subprocess_wrapper.run_as_root", side_effect=fake_rar):
-                helpers.disable_window_server_caching(target_data_mount=data_mount, detected_os=os_data.os_data.tahoe.value)
-                self.assertFalse(ws_cache.exists())
-                self.assertTrue(ws_tmp.exists())
+                # No matching AMD Metal drivers -> no-op
+                helpers.clear_amd_shader_caches({"AMD9500Controller.kext"}, target_data_mount=data_mount)
+                self.assertEqual(cmds, [])
 
+                # Offline target scopes find to target_data_mount
+                helpers.clear_amd_shader_caches(
+                    {"AMDMTLBronzeDriver.bundle", "AMDRadeonX6000MTLDriver.bundle"},
+                    target_data_mount=data_mount,
+                )
+                self.assertEqual(len(cmds), 1)
+                self.assertEqual(cmds[0][:4], ["/usr/bin/find", "-P", "-E", str(var_folders)])
+                self.assertIn("16777236_(400[0-5]|600[0-5])", " ".join(cmds[0]))
+
+                # Unlock clears legacy uchg on C/WindowServer and T/WindowServer scoped to target_data_mount
                 cmds.clear()
-                helpers.disable_window_server_caching(target_data_mount=None, detected_os=os_data.os_data.tahoe.value)
-                joined = [" ".join(cmd) for cmd in cmds]
-                self.assertTrue(any("/private/var/folders/*/*/C/WindowServer/com.apple.WindowServer" in s for s in joined))
-                self.assertTrue(any("chflags nouchg /private/var/folders/*/*/T/WindowServer" in s for s in joined))
-                self.assertTrue(any("chflags uchg /private/var/folders/*/*/C/WindowServer" in s for s in joined))
-                self.assertFalse(any("*/*/*/WindowServer" in s for s in joined))
+                helpers.unlock_window_server_caching(target_data_mount=data_mount)
+                self.assertEqual(len(cmds), 1)
+                joined = " ".join(cmds[0])
+                self.assertIn(f"{var_folders}/*/*/C/WindowServer", joined)
+                self.assertIn(f"{var_folders}/*/*/T/WindowServer", joined)
+                self.assertIn("chflags nouchg", joined)
+                self.assertNotIn("chflags uchg", joined)
 
     def test_auto_patcher_installs_app_helper_symlink_and_launch_services_to_target_data(self):
         with tempfile.TemporaryDirectory() as tmp:
@@ -911,9 +925,10 @@ class PatchSysVolumeEndToEndOfflineTests(unittest.TestCase):
             self.assertTrue((data_root / "Library/Developer/KDKs/KDK_15.2_24C101.kdk").is_dir())
             self.assertTrue((data_root / "Library/Application Support/Dortania/MetallibSupportPkg/15.2-24C101").is_dir())
             self.assertTrue((stage_sys / "System/Library/Frameworks/CoreDisplay.framework/default.metallib").is_file())
-            # WindowServer cache cleaned on target_data, chflags deferred (never invoked)
-            self.assertFalse(ws_cache.exists())
-            self.assertFalse(any("chflags" in " ".join(x) for x in executed_cmds))
+            # AMD shader cache unlock scoped to target_data, never setting chflags uchg
+            find_cmds = [x for x in executed_cmds if x[0] == "/usr/bin/find"]
+            self.assertTrue(any(str(data_root / "private/var/folders") in cmd and "nouchg" in cmd for cmd in find_cmds))
+            self.assertFalse(any("uchg" in cmd for cmd in find_cmds))
             # Boot & System KC rebuilt against --volume-root stage_sys, and RSRRepair staged to private/etc/rc.server
             kmutil_cmds = [x for x in executed_cmds if x[0] == "/usr/bin/kmutil"]
             self.assertTrue(kmutil_cmds)
@@ -1068,7 +1083,7 @@ class BroadwellGraphicsCacheAndSigningTests(unittest.TestCase):
     def test_bdw_igc_patch_applies_all_fixes_idempotently_and_enforces_guards(self):
         with tempfile.TemporaryDirectory() as tmp:
             src_root = Path(tmp) / "Universal-Binaries"
-            igc = src_root / "12.5/System/Library/Extensions/AppleIntelGraphicsShared.bundle/Contents/MacOS/libigc.dylib"
+            igc = src_root / "12.7.6/System/Library/Extensions/AppleIntelGraphicsShared.bundle/Contents/MacOS/libigc.dylib"
             self._build_synthetic_bdw_libigc(igc)
 
             helpers = sys_patch_helpers.SysPatchHelpers(_make_constants_for_host())
@@ -1095,6 +1110,39 @@ class BroadwellGraphicsCacheAndSigningTests(unittest.TestCase):
                 igc.write_bytes(corrupt)
                 with self.assertRaises(Exception):
                     helpers.bdw_igc_patch(src_root)
+
+    def test_preflight_passes_broadwell_shared_bundle_version_to_bdw_igc_patch(self):
+        from opencore_legacy_patcher.sys_patch.patchsets.hardware.graphics import intel_broadwell
+
+        host_c = _make_constants_for_host("MacBookAir7,2")
+        host_c.detected_os = os_data.os_data.tahoe.value
+        host_c.detected_os_version = "26.7.3"
+        host_c.detected_os_build = "25G342"
+        bdw_patches = intel_broadwell.IntelBroadwell(
+            os_data.os_data.tahoe.value, 7, "25G342", host_c
+        )._model_specific_patches()
+
+        with (
+            mock.patch("opencore_legacy_patcher.sys_patch.sys_patch.utilities.check_if_root_is_apfs_snapshot", return_value=False),
+            _mock_root_volume_mount(),
+            mock.patch("opencore_legacy_patcher.sys_patch.sys_patch.kernelcache.KernelCacheSupport"),
+            mock.patch.object(sys_patch.PatchSysVolume, "_clean_skylight_plugins"),
+            mock.patch.object(sys_patch.PatchSysVolume, "_delete_nonmetal_enforcement"),
+            mock.patch.object(sys_patch.PatchSysVolume, "_delete_nonmetal_defaults"),
+            mock.patch.object(sys_patch.PatchSysVolume, "_merge_kdk_with_root"),
+            mock.patch("opencore_legacy_patcher.sys_patch.sys_patch.Path.exists", return_value=True),
+            mock.patch("opencore_legacy_patcher.sys_patch.sys_patch.sys_patch_helpers.SysPatchHelpers.bdw_igc_patch") as bdw_mock,
+        ):
+            psv = sys_patch.PatchSysVolume(
+                "MacBookAir7,2",
+                host_c,
+                hardware_details={
+                    HardwarePatchsetSettings.KERNEL_DEBUG_KIT_REQUIRED: False,
+                    HardwarePatchsetSettings.METALLIB_SUPPORT_PKG_REQUIRED: False,
+                },
+            )
+            psv._preflight_checks(bdw_patches, "/tmp/src")
+            bdw_mock.assert_called_once_with("/tmp/src", bundle_version="12.7.6")
 
 
 class AmdTahoeSelectorPatchTests(unittest.TestCase):
@@ -1206,10 +1254,18 @@ class AmdTahoeSelectorPatchTests(unittest.TestCase):
             amd_vega,
         )
 
-        # All four AMD patchsets use Monterey 12.5 VADriver2 on Tahoe to match 12.5-23.4 kexts
+        # Verify expected VADriver2 sources on Tahoe across AMD patchsets
         c = _make_constants_for_host()
         c.computer.cpu = types.SimpleNamespace(leafs=["SSE4.2"])
-        for cls in (amd_vega.AMDVega, amd_navi.AMDNavi, amd_polaris.AMDPolaris, amd_legacy_gcn.AMDLegacyGCN):
+        expected_va = (
+            (amd_vega.AMDVega, ["SSE4.2"], "12.5"),
+            (amd_navi.AMDNavi, ["SSE4.2"], "12.5"),
+            (amd_polaris.AMDPolaris, ["SSE4.2"], "12.5"),
+            (amd_legacy_gcn.AMDLegacyGCN, ["SSE4.2"], "12.7.6"),
+            (amd_legacy_gcn.AMDLegacyGCN, ["AVX2"], "12.7.6-GCN"),
+        )
+        for cls, leafs, expected in expected_va:
+            c.computer.cpu = types.SimpleNamespace(leafs=leafs)
             patches = cls(os_data.os_data.tahoe.value, 7, "25G342", c).patches()
             va_ver = next(
                 v[PatchType.OVERWRITE_SYSTEM_VOLUME]["/System/Library/Extensions"]["AMDRadeonVADriver2.bundle"]
@@ -1218,7 +1274,7 @@ class AmdTahoeSelectorPatchTests(unittest.TestCase):
                 and "/System/Library/Extensions" in v[PatchType.OVERWRITE_SYSTEM_VOLUME]
                 and "AMDRadeonVADriver2.bundle" in v[PatchType.OVERWRITE_SYSTEM_VOLUME]["/System/Library/Extensions"]
             )
-            self.assertEqual(va_ver, "12.5", f"{cls.__name__} selected {va_ver} instead of 12.5")
+            self.assertEqual(va_ver, expected, f"{cls.__name__} ({leafs}) selected {va_ver} instead of {expected}")
 
         # Verify _preflight_checks gating on Tahoe vs Sequoia
         for xnu_major, os_ver, build, patch_name, expected_calls in (
@@ -1372,26 +1428,67 @@ class AmdTahoeSelectorPatchTests(unittest.TestCase):
                     expected_calls = [mock.call(str(src_root))] if expect_called else []
                     self.assertEqual(vega_mock.call_args_list, expected_calls)
 
-    def test_execute_patchset_window_server_caching_gating(self):
+    def test_execute_patchset_amd_shader_cache_and_unlock_gating(self):
         import copy
 
         cases = (
-            ("legacy_gcn", {"AMD Legacy GCN": {}}, True),
-            ("vega", {"AMD Vega": {}}, True),
-            ("navi", {"AMD Navi": {}}, True),
             (
-                "polaris_metal",
+                "legacy_gcn_extended",
+                ["SSE4.2"],
                 {
-                    "AMD Polaris": {
+                    "AMD Legacy GCN": {},
+                    "AMD Legacy GCN Extended": {
                         PatchType.OVERWRITE_SYSTEM_VOLUME: {
-                            "/System/Library/Extensions": {"AMDMTLBronzeDriver.bundle": "12.5-25"},
+                            "/System/Library/Extensions": {"AMDMTLBronzeDriver.bundle": "12.7.6-GCN-Extended-25"},
                         },
                     },
                 },
                 True,
+                {"AMDMTLBronzeDriver.bundle"},
+            ),
+            ("legacy_gcn_avx2_slim", ["AVX2"], {"AMD Legacy GCN": {}}, True, set()),
+            (
+                "vega",
+                ["SSE4.2"],
+                {
+                    "AMD Vega": {
+                        PatchType.OVERWRITE_SYSTEM_VOLUME: {
+                            "/System/Library/Extensions": {"AMDRadeonX5000MTLDriver.bundle": "12.5-25"},
+                        },
+                    },
+                },
+                True,
+                {"AMDRadeonX5000MTLDriver.bundle"},
+            ),
+            (
+                "navi",
+                ["SSE4.2"],
+                {
+                    "AMD Navi": {
+                        PatchType.OVERWRITE_SYSTEM_VOLUME: {
+                            "/System/Library/Extensions": {"AMDRadeonX6000MTLDriver.bundle": "12.5-25"},
+                        },
+                    },
+                },
+                True,
+                {"AMDRadeonX6000MTLDriver.bundle"},
+            ),
+            (
+                "polaris_metal_avx2_mbp133",
+                ["AVX2"],
+                {
+                    "AMD Polaris": {
+                        PatchType.OVERWRITE_SYSTEM_VOLUME: {
+                            "/System/Library/Extensions": {"AMDMTLBronzeDriver.bundle": "12.5-GCN-SKL-25"},
+                        },
+                    },
+                },
+                True,
+                {"AMDMTLBronzeDriver.bundle"},
             ),
             (
                 "polaris_fb_only",
+                ["AVX2"],
                 {
                     "AMD Polaris": {
                         PatchType.OVERWRITE_SYSTEM_VOLUME: {
@@ -1399,11 +1496,14 @@ class AmdTahoeSelectorPatchTests(unittest.TestCase):
                         },
                     },
                 },
-                False,
+                True,
+                {"AMD9500Controller.kext"},
             ),
+            ("non_amd", ["AVX2"], {"Intel Broadwell": {}}, False, set()),
         )
-        for label, patchset, expect_disabled in cases:
+        for label, leafs, patchset, expect_unlock, expected_drivers in cases:
             host_c = _make_constants_for_host()
+            host_c.computer.cpu = types.SimpleNamespace(leafs=leafs)
             host_c.detected_os = os_data.os_data.tahoe.value
             host_c.detected_os_version = "26.7.3"
             host_c.detected_os_build = "25G342"
@@ -1416,7 +1516,9 @@ class AmdTahoeSelectorPatchTests(unittest.TestCase):
                 mock.patch.object(sys_patch.PatchSysVolume, "_preflight_checks", side_effect=lambda p, _s: p),
                 mock.patch.object(sys_patch.PatchSysVolume, "_resolve_metallib_support_pkg", return_value="/tmp/metallib"),
                 mock.patch.object(sys_patch.PatchSysVolume, "_write_patchset"),
-                mock.patch("opencore_legacy_patcher.sys_patch.sys_patch.sys_patch_helpers.SysPatchHelpers.disable_window_server_caching") as ws_mock,
+                mock.patch("opencore_legacy_patcher.sys_patch.sys_patch.sys_patch_helpers.SysPatchHelpers.unlock_window_server_caching") as unlock_mock,
+                mock.patch("opencore_legacy_patcher.sys_patch.sys_patch.sys_patch_helpers.SysPatchHelpers.clear_amd_shader_caches") as clear_mock,
+                mock.patch("opencore_legacy_patcher.sys_patch.sys_patch.sys_patch_helpers.SysPatchHelpers.clear_graphics_caches"),
             ):
                 kc_mock.return_value.add_auxkc_support.side_effect = lambda _f, _s, _i, dest: dest
                 psv = sys_patch.PatchSysVolume(
@@ -1428,7 +1530,8 @@ class AmdTahoeSelectorPatchTests(unittest.TestCase):
                     },
                 )
                 psv._execute_patchset(copy.deepcopy(patchset))
-                self.assertEqual(ws_mock.called, expect_disabled)
+                self.assertEqual(unlock_mock.called, expect_unlock)
+                clear_mock.assert_called_once_with(expected_drivers, target_data_mount=None)
 
 
 class Metal3802AndKeplerPatchsetTests(unittest.TestCase):
@@ -1624,29 +1727,178 @@ class Metal3802AndKeplerPatchsetTests(unittest.TestCase):
         )
 
         host_c = _make_constants_for_host()
-        for cls in (modern_wireless.ModernWireless, legacy_wireless.LegacyWireless):
-            hw = cls(os_data.os_data.sonoma.value, 6, "23J520", host_c)
-            self.assertTrue(hw.requires_unpatch({"OpenCore Legacy Patcher": "v2.4.0"}))
-            self.assertTrue(hw.requires_unpatch({"OpenCore Legacy Patcher": "v2.4.1"}))
-            self.assertFalse(hw.requires_unpatch({"OpenCore Legacy Patcher": "v2.5.0"}))
-            self.assertFalse(hw.requires_unpatch({"OpenCore Legacy Patcher": "v2.5.1"}))
-            self.assertFalse(hw.requires_unpatch({"OpenCore Legacy Patcher": "v3.0.0-rc.5-patchcraft"}))
-            self.assertFalse(hw.requires_unpatch({}))
+        lw_sonoma = legacy_wireless.LegacyWireless(os_data.os_data.sonoma.value, 6, "23J520", host_c)
+        self.assertTrue(lw_sonoma.requires_unpatch({"OpenCore Legacy Patcher": "v2.4.0"}))
+        self.assertTrue(lw_sonoma.requires_unpatch({"OpenCore Legacy Patcher": "v2.4.1"}))
+        self.assertFalse(lw_sonoma.requires_unpatch({"OpenCore Legacy Patcher": "v2.5.0"}))
+        self.assertFalse(lw_sonoma.requires_unpatch({"OpenCore Legacy Patcher": "v2.5.1"}))
+        self.assertFalse(lw_sonoma.requires_unpatch({"OpenCore Legacy Patcher": "v3.0.0-rc.5-patchcraft"}))
+        self.assertFalse(lw_sonoma.requires_unpatch({}))
+
+        for xnu in (os_data.os_data.sonoma.value, os_data.os_data.sequoia.value, os_data.os_data.tahoe.value):
+            mw = modern_wireless.ModernWireless(xnu, 6, "23J520", host_c)
+            for old_key in (
+                "Modern Wireless",
+                "Modern Wireless Common",
+                "Modern Wireless Extended",
+                "Legacy Wireless",
+                "Legacy Wireless Extended",
+            ):
+                self.assertTrue(mw.requires_unpatch({"OpenCore Legacy Patcher": "v2.5.1", old_key: {}}))
+            self.assertFalse(mw.requires_unpatch({"OpenCore Legacy Patcher": "v3.0.0", "Modern Wireless Coexistence": {}}))
+            self.assertFalse(mw.requires_unpatch({}))
 
         mw_sonoma = modern_wireless.ModernWireless(os_data.os_data.sonoma.value, 6, "23J520", host_c)
-        self.assertTrue(mw_sonoma.requires_unpatch({"OpenCore Legacy Patcher": "custom-dev-build", "Modern Wireless": {}}))
-        self.assertFalse(mw_sonoma.requires_unpatch({"OpenCore Legacy Patcher": "v2.5.1", "Modern Wireless Extended": {}}))
-
+        self.assertEqual(mw_sonoma.patches(), {})
         mw_sequoia = modern_wireless.ModernWireless(os_data.os_data.sequoia.value, 7, "24G200", host_c)
-        self.assertTrue(mw_sequoia.requires_unpatch({"OpenCore Legacy Patcher": "custom-dev-build", "Modern Wireless": {}}))
-        self.assertTrue(mw_sequoia.requires_unpatch({"OpenCore Legacy Patcher": "v2.5.1", "Modern Wireless Extended": {}}))
-        self.assertFalse(mw_sequoia.requires_unpatch({"OpenCore Legacy Patcher": "v2.5.1", "Modern Wireless Common": {}}))
+        self.assertIn("Modern Wireless Coexistence", mw_sequoia.patches())
 
         mw_ventura = modern_wireless.ModernWireless(os_data.os_data.ventura.value, 7, "22H000", host_c)
         self.assertFalse(mw_ventura.requires_unpatch({"OpenCore Legacy Patcher": "v2.4.1", "Modern Wireless": {}}))
 
         lw_big_sur = legacy_wireless.LegacyWireless(os_data.os_data.big_sur.value, 7, "20G000", host_c)
         self.assertFalse(lw_big_sur.requires_unpatch({"OpenCore Legacy Patcher": "v2.4.1", "Legacy Wireless": {}}))
+
+    def test_modern_wireless_coexistence_install_dirs_permissions_and_unpatch_cleanup(self):
+        from opencore_legacy_patcher.sys_patch.patchsets.hardware.networking import modern_wireless
+        from opencore_legacy_patcher.sys_patch.utilities import files as patch_files
+
+        with tempfile.TemporaryDirectory() as tmp:
+            data_root = Path(tmp) / "TargetData"
+            sys_root = Path(tmp) / "TargetSys"
+            src_root = Path(tmp) / "Universal-Binaries"
+            (src_root / "LegacyWiFi/Library/PrivilegedHelperTools").mkdir(parents=True)
+            (src_root / "LegacyWiFi/Library/LaunchDaemons").mkdir(parents=True)
+            (src_root / "LegacyWiFi/Library/PrivilegedHelperTools/legacycoexd").write_bytes(b"bin")
+            (src_root / "LegacyWiFi/Library/LaunchDaemons/org.oclp.legacycoexd.plist").write_text("<plist/>")
+            data_root.mkdir(parents=True)
+            sys_root.mkdir(parents=True)
+
+            host_c = _make_constants_for_host("MacBookPro14,1")
+            host_c.detected_os = os_data.os_data.tahoe.value
+            host_c._payload_local_binaries_root_path_override = src_root
+
+            mw = modern_wireless.ModernWireless(os_data.os_data.tahoe.value, 7, "25G342", host_c)
+            patchset = mw.patches()
+
+            cmds = []
+
+            def fake_rar(cmd, *args, **kwargs):
+                cmd_s = [str(x) for x in cmd]
+                cmds.append(cmd_s)
+                prog = os.path.basename(cmd_s[0])
+                if prog == "mkdir":
+                    Path(cmd_s[-1]).mkdir(parents=True, exist_ok=True)
+                elif prog in ("cp", "ditto"):
+                    src = Path(cmd_s[-2])
+                    dst = Path(cmd_s[-1])
+                    dst_file = (dst / src.name) if dst.is_dir() else dst
+                    dst_file.parent.mkdir(parents=True, exist_ok=True)
+                    shutil.copy2(src, dst_file)
+                elif prog == "rm":
+                    target = Path(cmd_s[-1])
+                    if target.is_file():
+                        target.unlink()
+                    elif target.is_dir():
+                        shutil.rmtree(target, ignore_errors=True)
+                return subprocess.CompletedProcess(cmd, 0, stdout=b"", stderr=b"")
+
+            mount_obj = mock.Mock()
+            mount_obj.is_offline_target = True
+            mount_obj.root_volume_identifier = "disk3s1"
+            mount_obj.data_mount = str(data_root)
+            mount_obj.preboot_mount = ""
+            mount_obj.volume_group = types.SimpleNamespace(system_mount=str(sys_root))
+
+            with (
+                mock.patch("opencore_legacy_patcher.sys_patch.sys_patch.utilities.check_if_root_is_apfs_snapshot", return_value=False),
+                mock.patch("opencore_legacy_patcher.sys_patch.sys_patch.RootVolumeMount", return_value=mount_obj),
+                mock.patch("opencore_legacy_patcher.sys_patch.sys_patch.kernelcache.KernelCacheSupport") as kc_cls,
+                mock.patch("opencore_legacy_patcher.sys_patch.sys_patch.APFSSnapshot") as snap_cls,
+                mock.patch.object(sys_patch.PatchSysVolume, "_preflight_checks", side_effect=lambda p, _s: p),
+                mock.patch.object(sys_patch.PatchSysVolume, "_write_patchset"),
+                mock.patch("opencore_legacy_patcher.sys_patch.sys_patch.subprocess_wrapper.run_as_root", side_effect=fake_rar),
+                mock.patch("opencore_legacy_patcher.sys_patch.utilities.files.subprocess_wrapper.run_as_root", side_effect=fake_rar),
+                mock.patch("opencore_legacy_patcher.sys_patch.utilities.files.subprocess_wrapper.run_as_root_and_verify", side_effect=fake_rar),
+                mock.patch("opencore_legacy_patcher.sys_patch.sys_patch_helpers.subprocess_wrapper.run_as_root", side_effect=fake_rar),
+                mock.patch("opencore_legacy_patcher.sys_patch.sys_patch.sys_patch_helpers.SysPatchHelpers.unlock_window_server_caching") as unlock_mock,
+            ):
+                kc_cls.return_value.add_auxkc_support.side_effect = lambda _f, _s, _i, dest: dest
+                snap_cls.return_value.revert_snapshot.return_value = True
+                psv = sys_patch.PatchSysVolume(
+                    "MacBookPro14,1",
+                    host_c,
+                    hardware_details={
+                        HardwarePatchsetSettings.KERNEL_DEBUG_KIT_REQUIRED: False,
+                        HardwarePatchsetSettings.METALLIB_SUPPORT_PKG_REQUIRED: False,
+                    },
+                )
+                psv._execute_patchset(patchset)
+
+                coex_bin = data_root / "Library/PrivilegedHelperTools/legacycoexd"
+                coex_plist = data_root / "Library/LaunchDaemons/org.oclp.legacycoexd.plist"
+                self.assertTrue(coex_bin.is_file())
+                self.assertTrue(coex_plist.is_file())
+                self.assertTrue(any(c[:3] == ["/bin/chmod", "1755", str(coex_bin.parent)] for c in cmds))
+                self.assertTrue(any(c[:3] == ["/bin/chmod", "644", str(coex_plist)] for c in cmds))
+                self.assertTrue(any(c[:3] == ["/bin/chmod", "755", str(coex_bin)] for c in cmds))
+
+                psv._unpatch_root_vol()
+                self.assertFalse(coex_bin.exists())
+                self.assertFalse(coex_plist.exists())
+                unlock_mock.assert_called_once_with(target_data_mount=str(data_root))
+
+        # Direct fix_permissions check on LaunchDaemons plist
+        with mock.patch("opencore_legacy_patcher.sys_patch.utilities.files.subprocess_wrapper.run_as_root_and_verify") as rv:
+            patch_files.fix_permissions("/Library/LaunchDaemons/org.oclp.legacycoexd.plist")
+            self.assertEqual(rv.call_args_list[0].args[0][:2], ["/bin/chmod", "644"])
+
+    def test_sonoma_modern_wireless_repatch_blocked_preserves_display_notice(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            sys_root = Path(tmp) / "TargetSys"
+            data_root = Path(tmp) / "TargetData"
+            data_root.mkdir(parents=True)
+            _write_plist(
+                sys_root / "System/Library/CoreServices/SystemVersion.plist",
+                {"ProductVersion": "14.8.7", "ProductBuildVersion": "23J520"},
+            )
+            _write_plist(
+                sys_root / "System/Library/Extensions/System.kext/Contents/Info.plist",
+                {"CFBundleVersion": "23.6.0"},
+            )
+            _write_plist(
+                sys_root / "System/Library/CoreServices/OpenCore-Legacy-Patcher.plist",
+                {"OpenCore Legacy Patcher": "v2.5.1", "Modern Wireless Common": {"Placeholder": True}},
+            )
+
+            wifi = device_probe.Broadcom(vendor_id=0x14E4, device_id=0x43BA, class_code=0x028000)
+            wifi.chipset = device_probe.Broadcom.Chipsets.AirportBrcmNIC
+            c = _make_constants_for_host("MacBookPro14,1")
+            c.detected_os = os_data.os_data.sonoma.value
+            c.detected_os_minor = 6
+            c.detected_os_build = "23J520"
+            c.detected_os_version = "14.8.7"
+            c.computer.wifi = wifi
+
+            with mock.patch("opencore_legacy_patcher.sys_patch.mount.APFSVolumeResolver.resolve_target", side_effect=RuntimeError("no diskutil")), \
+                 mock.patch("opencore_legacy_patcher.sys_patch.patchsets.detect.utilities.get_nvram", return_value="-allow_fv"), \
+                 mock.patch("opencore_legacy_patcher.sys_patch.patchsets.detect.utilities.csr_decode", return_value=False), \
+                 mock.patch("opencore_legacy_patcher.sys_patch.patchsets.detect.utilities.check_secure_boot_level", return_value=False), \
+                 mock.patch("opencore_legacy_patcher.sys_patch.patchsets.detect.amfi_detect.AmfiConfigurationDetection.check_config", return_value=True):
+                det = HardwarePatchsetDetection(
+                    c,
+                    xnu_major=os_data.os_data.sonoma.value,
+                    xnu_minor=6,
+                    os_build="23J520",
+                    os_version="14.8.7",
+                    target_root=sys_root,
+                    target_data=data_root,
+                )
+                self.assertNotIn("Networking: Modern Wireless Coexistence", det.device_properties)
+                self.assertEqual(det.patches, {})
+                self.assertTrue(det.device_properties[HardwarePatchsetValidation.REPATCHING_NOT_SUPPORTED])
+                self.assertTrue(det.device_properties[HardwarePatchsetValidation.PATCHING_NOT_POSSIBLE])
+                self.assertFalse(det.device_properties[HardwarePatchsetValidation.UNPATCHING_NOT_POSSIBLE])
 
     def test_sys_patch_display_checks_patchset_keys_for_new_patches_needed(self):
         install_wx_stubs_if_needed()

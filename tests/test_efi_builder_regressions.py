@@ -649,6 +649,53 @@ class EfiBuilderRegressionTests(unittest.TestCase):
                     other_plist = plistlib.load(f)
                 self.assertNotIn("MacPro6,1-FL1100", other_plist["IOKitPersonalities_x86_64"])
 
+    def test_upstream_apfs_t1_and_rootless_modern_wireless_efi_build(self):
+        from opencore_legacy_patcher.efi_builder import firmware
+
+        with tempfile.TemporaryDirectory() as tmp:
+            c, config = _setup_temp_build_tree(tmp)
+            c.custom_model = "MacBookPro14,3"
+            c.computer = types.SimpleNamespace(
+                wifi=None,
+                internal_keyboard_type="",
+                trackpad_type="",
+                pcie_webcam=False,
+            )
+
+            self.assertEqual(c.patcher_support_pkg_version, "2.0.12")
+            self.assertEqual(c.t1_key_store_tahoe_version, "1.3.0")
+            self.assertEqual(c.legacy_wifi_compat_version, "1.0.0")
+            self.assertEqual(c.ioskywalk_version, "1.2.1")
+            self.assertEqual(c.io80211legacy_version, "1.0.1")
+            self.assertEqual(c.airport_brcmnic_tahoe_version, "1.0.1")
+            self.assertEqual(c.airport_atheros_tahoe_version, "1.0.2")
+
+            firmware.BuildFirmware("MacBookPro14,3", c, config)
+            wireless.BuildWirelessNetworking("MacBookPro14,3", c, config)
+            misc.BuildMiscellaneous("MacBookPro14,3", c, config)
+
+            # APFS workaround removed: EnableJumpstart is True and apfs_aligned.efi is absent
+            self.assertTrue(config["UEFI"]["APFS"]["EnableJumpstart"])
+            self.assertFalse(any(d.get("Path") == "apfs_aligned.efi" for d in config["UEFI"]["Drivers"]))
+
+            # Rootless Modern Wireless stack enabled in expected order
+            kext_map = {k["BundlePath"]: k for k in config["Kernel"]["Add"]}
+            for bp in (
+                "LegacyWiFiCompat.kext",
+                "IOSkywalkFamily.kext",
+                "IO80211FamilyLegacy.kext",
+                "IO80211FamilyLegacy.kext/Contents/PlugIns/AirPortBrcmNIC.kext",
+                "AirPortBrcmNIC-Tahoe.kext",
+                "AppleKeyStore-Tahoe.kext",
+            ):
+                self.assertTrue(kext_map[bp]["Enabled"], f"{bp} should be enabled")
+
+            self.assertEqual(kext_map["LegacyWiFiCompat.kext"]["MinKernel"], "23.0.0")
+            block_map = {b["Identifier"]: b for b in config["Kernel"]["Block"]}
+            self.assertTrue(block_map["com.apple.iokit.IOSkywalkFamily"]["Enabled"])
+            self.assertTrue((c.kexts_path / "LegacyWiFiCompat-v1.0.0.zip").is_file())
+            self.assertTrue((c.kexts_path / "AppleKeyStore-Tahoe-v1.3.0.zip").is_file())
+
 
 if __name__ == "__main__":
     unittest.main()
