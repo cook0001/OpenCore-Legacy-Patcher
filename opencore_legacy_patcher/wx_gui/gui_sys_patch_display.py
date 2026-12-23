@@ -78,7 +78,8 @@ class SysPatchDisplayPanel(wx.Panel):
             patch for patch in patches
             if not patch.startswith("Settings") and not patch.startswith("Validation") and patches[patch] is True
         ]
-        if not applicable:
+        repatch_blocked = patches.get(HardwarePatchsetValidation.REPATCHING_NOT_SUPPORTED) is True
+        if not applicable and not repatch_blocked:
             logging.info("No applicable patches available")
             patches = {}
 
