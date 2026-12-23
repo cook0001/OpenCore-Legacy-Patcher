@@ -98,6 +98,7 @@ class T1SecurityChip(BaseHardware):
                 **({
                     PatchType.EXECUTE: {
                         "/usr/bin/defaults write /Library/Preferences/FeatureFlags/Domain/MessageProtection.plist KyberInTheSEPRegisteredKeys -dict Enabled -bool false": True,
+                        "/usr/bin/defaults write /Library/Preferences/FeatureFlags/Domain/MessageProtection.plist KyberInTheSEPRatchetingKeys -dict Enabled -bool false": True,
                     },
                 } if self._xnu_major >= os_data.tahoe else {}),
             },
