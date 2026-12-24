@@ -390,6 +390,80 @@ class SysPatchHelpers:
             path.write_bytes(data)
 
 
+    def intel_igil_max_work_group_size_patch(
+        self,
+        source_files_path: Union[str, Path],
+        bundle_version: str = "12.7.6",
+    ) -> None:
+        """
+        Ignore unsupported air.max_work_group_size metadata in legacy Intel
+        libIGIL-Metal.dylib (Haswell 12.7.6 and Ivy Bridge 11.7.10).
+
+        macOS's Metal 3802 compiler emits !{"air.max_work_group_size", ...} on
+        compute kernels compiled with [[max_total_threads_per_threadgroup(N)]]
+        (used by Chromium/Dawn WebGPU compute pipelines). In
+        llvm::Processor_AIR_CL_1_0::processKernelFunction(llvm::MDNode*),
+        libIGIL-Metal.dylib matches "air.max_work_group_size" and branches to
+        a 14-byte stub that calls
+        IGILErrorMessageHandlers::reportUnsupportedMaxWorkGroupSizeMetadataError
+        before jumping back to the kernel-attribute loop continuation (eb e3).
+
+        Replacing the 12-byte leaq + callq with NOPs lets the stub jump cleanly
+        back to the loop continuation so air.max_work_group_size is ignored
+        without falling into the unknown-metadata error path.
+        """
+        path = (
+            Path(source_files_path)
+            / bundle_version
+            / "System/Library/Extensions/AppleIntelGraphicsShared.bundle/Contents/MacOS/libIGIL-Metal.dylib"
+        )
+        if not path.exists():
+            logging.info(f"Error: Could not find {path}")
+            raise Exception("Failed to find libIGIL-Metal.dylib, cannot patch!!!")
+
+        suffix = bytes.fromhex("ebe3488d9d20feffff48c743f8000000004889dfe8")
+        nop12 = bytes.fromhex("90" * 12)
+        variants = (
+            (
+                "12.7.6",
+                bytes.fromhex("4883c30849ffcf0f8512fcffffeb0e"),
+                bytes.fromhex("488d3d115d0900e82d7af8ff"),
+            ),
+            (
+                "11.7.10",
+                bytes.fromhex("4883c30849ffcf0f8507fcffffeb0e"),
+                bytes.fromhex("488d3d74b30900e83865f8ff"),
+            ),
+        )
+
+        data = bytearray(path.read_bytes())
+
+        for _, prefix, _ in variants:
+            if prefix + nop12 + suffix in data:
+                logging.info(f"- {bundle_version} libIGIL-Metal.dylib air.max_work_group_size patch already applied")
+                return
+
+        matches = []
+        for variant_label, prefix, call_bytes in variants:
+            orig = prefix + call_bytes + suffix
+            count = data.count(orig)
+            if count > 0:
+                matches.append((variant_label, orig, prefix + nop12 + suffix, count))
+
+        if len(matches) != 1 or matches[0][3] != 1:
+            total_matches = sum(m[3] for m in matches)
+            raise Exception(
+                f"Unexpected libIGIL-Metal.dylib air.max_work_group_size signature count ({total_matches}) in {path}"
+            )
+
+        _, orig, patched, _ = matches[0]
+        logging.info(f"- Patching {bundle_version} libIGIL-Metal.dylib to ignore air.max_work_group_size metadata")
+        offset = data.find(orig)
+        data[offset:offset + len(orig)] = patched
+        self._adhoc_resign_macho(data, "libIGIL-Metal")
+        path.write_bytes(data)
+
+
     def amd_tahoe_selector_patch(
         self,
         source_files_path: Union[str, Path],

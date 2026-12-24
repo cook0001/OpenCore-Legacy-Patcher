@@ -261,6 +261,16 @@ class PatcherValidation:
             logging.info("Validating Broadwell IGC patcher")
             sys_patch_helpers.SysPatchHelpers(self.constants).bdw_igc_patch(self.constants.payload_local_binaries_root_path)
 
+            logging.info("Validating Intel IGIL air.max_work_group_size patcher")
+            sys_patch_helpers.SysPatchHelpers(self.constants).intel_igil_max_work_group_size_patch(
+                self.constants.payload_local_binaries_root_path,
+                bundle_version="12.7.6",
+            )
+            sys_patch_helpers.SysPatchHelpers(self.constants).intel_igil_max_work_group_size_patch(
+                self.constants.payload_local_binaries_root_path,
+                bundle_version="11.7.10",
+            )
+
             logging.info("Validating AMD Tahoe selector patcher")
             sys_patch_helpers.SysPatchHelpers(self.constants).amd_tahoe_selector_patch(self.constants.payload_local_binaries_root_path)
 

@@ -882,6 +882,21 @@ class PatchSysVolume:
             )
             sys_patch_helpers.SysPatchHelpers(self.constants).bdw_igc_patch(source_files_path, bundle_version=bdw_shared_ver)
 
+        # Ignore unsupported air.max_work_group_size metadata in Intel Haswell / Ivy Bridge libIGIL-Metal.dylib
+        for intel_metal3802_key in ("Intel Haswell", "Intel Ivy Bridge"):
+            if intel_metal3802_key in required_patches:
+                shared_ver = (
+                    required_patches[intel_metal3802_key]
+                    .get(PatchType.OVERWRITE_SYSTEM_VOLUME, {})
+                    .get("/System/Library/Extensions", {})
+                    .get("AppleIntelGraphicsShared.bundle")
+                )
+                if shared_ver:
+                    sys_patch_helpers.SysPatchHelpers(self.constants).intel_igil_max_work_group_size_patch(
+                        source_files_path,
+                        bundle_version=shared_ver,
+                    )
+
         # Fix 12.5-25 AMD Vega/Navi IOConnectCallMethod selectors for 12.5-23.4 kexts
         if self._target_os >= os_data.os_data.tahoe and ("AMD Vega" in required_patches or "AMD Navi" in required_patches):
             sys_patch_helpers.SysPatchHelpers(self.constants).amd_tahoe_selector_patch(
