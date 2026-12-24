@@ -1145,6 +1145,158 @@ class BroadwellGraphicsCacheAndSigningTests(unittest.TestCase):
             bdw_mock.assert_called_once_with("/tmp/src", bundle_version="12.7.6")
 
 
+class IntelIgilMaxWorkGroupSizePatchTests(unittest.TestCase):
+    _SUFFIX = bytes.fromhex("ebe3488d9d20feffff48c743f8000000004889dfe8")
+    _NOP12 = bytes.fromhex("90" * 12)
+    _VARIANTS = (
+        (
+            "12.7.6",
+            bytes.fromhex("4883c30849ffcf0f8512fcffffeb0e"),
+            bytes.fromhex("488d3d115d0900e82d7af8ff"),
+        ),
+        (
+            "11.7.10",
+            bytes.fromhex("4883c30849ffcf0f8507fcffffeb0e"),
+            bytes.fromhex("488d3d74b30900e83865f8ff"),
+        ),
+    )
+
+    @staticmethod
+    def _write_synthetic_igil(dest: Path, payload: bytes) -> None:
+        import struct
+
+        text_filesize = 0x4000
+        cs_dataoff = text_filesize
+        cs_datasize = 0x1000
+        text_seg = struct.pack(
+            "<II16sQQQQIIII",
+            0x19, 72, b"__TEXT".ljust(16, b"\x00"),
+            0, text_filesize, 0, text_filesize, 5, 5, 0, 0,
+        )
+        cs_cmd = struct.pack("<IIII", 0x1D, 16, cs_dataoff, cs_datasize)
+        header = struct.pack("<IIIIIIII", 0xFEEDFACF, 0x01000007, 3, 6, 2, len(text_seg) + len(cs_cmd), 0, 0)
+
+        blob = bytearray(cs_dataoff + cs_datasize)
+        blob[0:len(header)] = header
+        blob[len(header):len(header) + len(text_seg)] = text_seg
+        blob[len(header) + len(text_seg):len(header) + len(text_seg) + len(cs_cmd)] = cs_cmd
+        blob[0x1000:0x1000 + len(payload)] = payload
+
+        dest.parent.mkdir(parents=True, exist_ok=True)
+        dest.write_bytes(blob)
+
+    def test_intel_igil_patch_applies_idempotently_for_haswell_and_ivy_bridge_and_enforces_guards(self):
+        import struct
+
+        with tempfile.TemporaryDirectory() as tmp:
+            src_root = Path(tmp) / "Universal-Binaries"
+            helpers = sys_patch_helpers.SysPatchHelpers(_make_constants_for_host())
+
+            for bundle_version, prefix, call_bytes in self._VARIANTS:
+                igil = (
+                    src_root
+                    / bundle_version
+                    / "System/Library/Extensions/AppleIntelGraphicsShared.bundle/Contents/MacOS/libIGIL-Metal.dylib"
+                )
+                with self.assertRaises(Exception):
+                    helpers.intel_igil_max_work_group_size_patch(src_root, bundle_version=bundle_version)
+
+                orig = prefix + call_bytes + self._SUFFIX
+                expected_patched = prefix + self._NOP12 + self._SUFFIX
+                self._write_synthetic_igil(igil, orig)
+
+                helpers.intel_igil_max_work_group_size_patch(src_root, bundle_version=bundle_version)
+                patched = igil.read_bytes()
+                self.assertEqual(patched[0x1000:0x1000 + len(expected_patched)], expected_patched)
+
+                # Verify embedded CS_ADHOC SHA-256 CodeDirectory and identifier
+                cs_off = 0x4000
+                cd_off = cs_off + struct.unpack_from(">I", patched, cs_off + 16)[0]
+                cd_vals = struct.unpack_from(">9I4B4I4Q", patched, cd_off)
+                self.assertEqual(cd_vals[0], 0xFADE0C02)
+                self.assertEqual(cd_vals[3], 0x2)
+                self.assertEqual(cd_vals[10], 2)  # SHA-256
+                ident_start = cd_off + cd_vals[5]
+                self.assertTrue(patched[ident_start:].startswith(b"libIGIL-Metal\x00"))
+
+                # Second pass is a byte-for-byte no-op
+                helpers.intel_igil_max_work_group_size_patch(src_root, bundle_version=bundle_version)
+                self.assertEqual(igil.read_bytes(), patched)
+
+                # Corrupted signature fails loudly
+                corrupt = bytearray(orig)
+                corrupt[len(prefix)] ^= 0xFF
+                self._write_synthetic_igil(igil, bytes(corrupt))
+                with self.assertRaises(Exception):
+                    helpers.intel_igil_max_work_group_size_patch(src_root, bundle_version=bundle_version)
+
+    def test_preflight_invokes_intel_igil_patch_for_haswell_and_ivy_bridge_only(self):
+        from opencore_legacy_patcher.sys_patch.patchsets.hardware.graphics import (
+            intel_broadwell,
+            intel_haswell,
+            intel_ivy_bridge,
+        )
+
+        cases = (
+            (
+                "MacBookPro11,3",
+                os_data.os_data.sonoma.value,
+                5,
+                "23F79",
+                lambda c: intel_haswell.IntelHaswell(os_data.os_data.sonoma.value, 5, "23F79", c)._model_specific_patches(),
+                [mock.call("/tmp/src", bundle_version="12.7.6")],
+            ),
+            (
+                "MacBookPro10,1",
+                os_data.os_data.sonoma.value,
+                5,
+                "23F79",
+                lambda c: intel_ivy_bridge.IntelIvyBridge(os_data.os_data.sonoma.value, 5, "23F79", c)._model_specific_patches(),
+                [mock.call("/tmp/src", bundle_version="11.7.10")],
+            ),
+            (
+                "MacBookAir7,2",
+                os_data.os_data.tahoe.value,
+                7,
+                "25G342",
+                lambda c: intel_broadwell.IntelBroadwell(os_data.os_data.tahoe.value, 7, "25G342", c)._model_specific_patches(),
+                [],
+            ),
+        )
+
+        for model, os_major, os_minor, os_build, build_patches, expected_calls in cases:
+            host_c = _make_constants_for_host(model)
+            host_c.detected_os = os_major
+            host_c.detected_os_minor = os_minor
+            host_c.detected_os_build = os_build
+            patchset = build_patches(host_c)
+
+            with (
+                mock.patch("opencore_legacy_patcher.sys_patch.sys_patch.utilities.check_if_root_is_apfs_snapshot", return_value=False),
+                _mock_root_volume_mount(),
+                mock.patch("opencore_legacy_patcher.sys_patch.sys_patch.kernelcache.KernelCacheSupport"),
+                mock.patch.object(sys_patch.PatchSysVolume, "_clean_skylight_plugins"),
+                mock.patch.object(sys_patch.PatchSysVolume, "_delete_nonmetal_enforcement"),
+                mock.patch.object(sys_patch.PatchSysVolume, "_delete_nonmetal_defaults"),
+                mock.patch.object(sys_patch.PatchSysVolume, "_merge_kdk_with_root"),
+                mock.patch("opencore_legacy_patcher.sys_patch.sys_patch.Path.exists", return_value=True),
+                mock.patch("opencore_legacy_patcher.sys_patch.sys_patch.sys_patch_helpers.SysPatchHelpers.bdw_igc_patch"),
+                mock.patch(
+                    "opencore_legacy_patcher.sys_patch.sys_patch.sys_patch_helpers.SysPatchHelpers.intel_igil_max_work_group_size_patch"
+                ) as igil_mock,
+            ):
+                psv = sys_patch.PatchSysVolume(
+                    model,
+                    host_c,
+                    hardware_details={
+                        HardwarePatchsetSettings.KERNEL_DEBUG_KIT_REQUIRED: False,
+                        HardwarePatchsetSettings.METALLIB_SUPPORT_PKG_REQUIRED: False,
+                    },
+                )
+                psv._preflight_checks(patchset, "/tmp/src")
+                self.assertEqual(igil_mock.call_args_list, expected_calls)
+
+
 class AmdTahoeSelectorPatchTests(unittest.TestCase):
     _VEGA_MTL_IOSURF_ORIG = bytes.fromhex("459048894424100f57c00f11042489dfbe02010000b9010000004531c04531c9e893f526")
     _VEGA_MTL_ACQ_ORIG = bytes.fromhex("100f57c00f11042441b90c00000089c7be0501000031d231c9e884de2c00498b45006641")
