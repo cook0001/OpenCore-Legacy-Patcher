@@ -8,6 +8,7 @@ Returns dict with Link and Version of the latest binary update if available
 import logging
 import re
 import sys
+from datetime import datetime
 import requests
 
 from typing import Optional, Union
@@ -28,6 +29,42 @@ _PATCHCRAFT_TAG_RE = re.compile(
     re.IGNORECASE,
 )
 _LEADING_VERSION_RE = re.compile(r"^v?(?P<base>\d+(?:\.\d+)*)")
+_COMMIT_URL_SHA_RE = re.compile(r"/commit/([0-9a-f]{7,40})(?:$|[/?#])", re.IGNORECASE)
+_HEX_SHA_RE = re.compile(r"^[0-9a-f]{7,40}$", re.IGNORECASE)
+
+
+def _is_pr_branch(branch_ref: Optional[str]) -> bool:
+    return isinstance(branch_ref, str) and branch_ref.strip().startswith("refs/pull/")
+
+
+def _parse_iso_datetime(value: Optional[str]) -> Optional[datetime]:
+    """
+    Parse a timezone-aware ISO-8601 (or Info.plist Commit Date) timestamp.
+    Bare dates (YYYY-MM-DD) and naive timestamps return None to avoid
+    false-positive suppression in date-only metadata or legacy tests.
+    """
+    if not isinstance(value, str):
+        return None
+    raw = value.strip()
+    if not raw or ("T" not in raw and ":" not in raw):
+        return None
+    if raw.endswith("Z") or raw.endswith("z"):
+        raw = raw[:-1] + "+00:00"
+    try:
+        dt = datetime.fromisoformat(raw)
+    except ValueError:
+        # Handle git/Info.plist format like "2026-12-23 11:27:06 +0000"
+        for fmt in ("%Y-%m-%d %H:%M:%S %z", "%Y-%m-%d %H:%M:%S%z"):
+            try:
+                dt = datetime.strptime(raw, fmt)
+                break
+            except ValueError:
+                dt = None
+        if dt is None:
+            return None
+    if dt.tzinfo is None:
+        return None
+    return dt
 
 
 def is_test_release_tag(tag_name: Optional[str]) -> bool:
@@ -108,7 +145,45 @@ class CheckBinaryUpdates:
             tag = branch_ref.removeprefix("refs/tags/").strip()
             if tag and parse_release_version(tag, allow_test_tag=True) is not None:
                 return tag
+        elif branch_ref and _is_fork_or_prerelease_tag(branch_ref):
+            if parse_release_version(branch_ref, allow_test_tag=True) is not None:
+                return branch_ref
         return self.binary_version
+
+    def _release_is_older_or_same_as_local_commit(self, release_data: dict, candidate_tag: str) -> bool:
+        """
+        Prevent untagged dev/main builds from offering a downgrade to an older
+        or identical release on the same base version.
+        """
+        if not isinstance(release_data, dict) or not self.constants.commit_info:
+            return False
+        branch_ref = (self.constants.commit_info[0] or "").strip()
+        if not branch_ref or branch_ref.startswith("refs/tags/"):
+            return False
+
+        first_key = parse_release_version(candidate_tag, allow_test_tag=False)
+        if first_key is None or first_key[0] != self.binary_version:
+            return False
+
+        # SHA match between Commit URL and release target_commitish
+        commit_url = (self.constants.commit_info[2] or "").strip() if len(self.constants.commit_info) > 2 else ""
+        target_sha = str(release_data.get("target_commitish") or "").strip()
+        sha_match = _COMMIT_URL_SHA_RE.search(commit_url)
+        if sha_match and _HEX_SHA_RE.match(target_sha):
+            local_sha = sha_match.group(1).lower()
+            remote_sha = target_sha.lower()
+            if local_sha.startswith(remote_sha) or remote_sha.startswith(local_sha):
+                return True
+
+        # Timezone-aware timestamp comparison (Commit Date vs published_at/created_at)
+        commit_date = self.constants.commit_info[1] if len(self.constants.commit_info) > 1 else None
+        local_dt = _parse_iso_datetime(commit_date)
+        release_ts = release_data.get("published_at") or release_data.get("created_at")
+        release_dt = _parse_iso_datetime(release_ts)
+        if local_dt is not None and release_dt is not None and local_dt >= release_dt:
+            return True
+
+        return False
 
     @classmethod
     def should_auto_check(
@@ -187,9 +262,14 @@ class CheckBinaryUpdates:
             # Release build > special build: assume special build is newer
             return False
 
+        commit_branch = (self.constants.commit_info[0] or "").strip() if self.constants.commit_info else ""
+        if _is_pr_branch(commit_branch) and second_version == self.local_version:
+            # PR test builds behave like -test tags: don't downgrade on the same base version,
+            # but still notify when a higher base release ships.
+            second_key = (self.binary_version, sys.maxsize, 0)
+
         if first_key == second_key:
-            commit_branch = (self.constants.commit_info[0] or "") if self.constants.commit_info else ""
-            if not commit_branch.startswith("refs/tags"):
+            if not commit_branch.startswith("refs/tags") and not _is_fork_or_prerelease_tag(str(second_version)):
                 # Check for nightly builds
                 return True
 
@@ -287,7 +367,10 @@ class CheckBinaryUpdates:
         if best_release is None:
             return None
 
-        if not self._check_if_build_newer(best_release["tag_name"].strip(), self.local_version):
+        best_tag = best_release["tag_name"].strip()
+        if not self._check_if_build_newer(best_tag, self.local_version):
+            return None
+        if self._release_is_older_or_same_as_local_commit(best_release, best_tag):
             return None
 
         self.latest_details = self._build_release_details(best_release, preferred_names)
@@ -345,6 +428,8 @@ class CheckBinaryUpdates:
             return None
 
         if self._check_if_build_newer(raw_tag, self.local_version):
+            if self._release_is_older_or_same_as_local_commit(data_set, raw_tag):
+                return None
             self.latest_details = self._build_release_details(data_set, preferred_names)
             return self.latest_details
 
