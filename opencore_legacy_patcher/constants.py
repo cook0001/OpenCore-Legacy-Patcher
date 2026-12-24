@@ -145,6 +145,9 @@ class Constants:
         ## Jazzzny
         self.legacy_keyboard: str = "1.0.0"  # LegacyKeyboardInjector - Jazzzny
 
+        ## PatchCraft
+        self.anglemetalfixup_version: str = "0.1.0"  # AngleMetalFixup (ANGLE Metal browser SMBIOS gating)
+
         # Get resource path
         self.current_path:  Path = Path(__file__).parent.parent.resolve()
         self.original_path: Path = Path(__file__).parent.parent.resolve()
@@ -686,6 +689,10 @@ class Constants:
         return self.payload_kexts_path / Path(f"Misc/KDKlessWorkaround-v{self.kdkless_version}-{self.kext_variant}.zip")
 
     @property
+    def anglemetalfixup_path(self):
+        return self.payload_kexts_path / Path(f"Misc/AngleMetalFixup-v{self.anglemetalfixup_version}-{self.kext_variant}.zip")
+
+    @property
     def s3x_nvme_path(self):
         return self.payload_kexts_path / Path(f"Misc/IOS3XeFamily-v{self.s3x_nvme_version}.zip")
 
@@ -818,6 +825,10 @@ class Constants:
     @property
     def purge_pending_update_path(self):
         return self.payload_path / Path("Tools/purgePendingUpdate")
+
+    @property
+    def angle_metal_compat_dylib_path(self):
+        return self.payload_path / Path("Tools/libAngleMetalCompat.dylib")
 
     # Icons
     @property

@@ -271,6 +271,19 @@ class PatcherValidation:
                 bundle_version="11.7.10",
             )
 
+            logging.info("Validating ANGLE Metal compatibility driver linker")
+            if not self.constants.angle_metal_compat_dylib_path.is_file():
+                raise Exception(f"Missing {self.constants.angle_metal_compat_dylib_path}")
+            sys_patch_helpers.SysPatchHelpers(self.constants).angle_metal_compat_link_drivers(
+                self.constants.payload_local_binaries_root_path,
+                {
+                    "AppleIntelHD4000GraphicsMTLDriver.bundle": "11.7.10-3802-24",
+                    "AppleIntelHD5000GraphicsMTLDriver.bundle": "12.7.6-3802-24",
+                    "AppleIntelBDWGraphicsMTLDriver.bundle":    "12.7.6-31001-24",
+                    "GeForceMTLDriver.bundle":                  "12.0 Beta 6-3802-24",
+                },
+            )
+
             logging.info("Validating AMD Tahoe selector patcher")
             sys_patch_helpers.SysPatchHelpers(self.constants).amd_tahoe_selector_patch(self.constants.payload_local_binaries_root_path)
 

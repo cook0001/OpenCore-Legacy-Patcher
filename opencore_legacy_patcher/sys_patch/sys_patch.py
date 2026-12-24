@@ -645,6 +645,7 @@ class PatchSysVolume:
 
         source_files_path = str(self.constants.payload_local_binaries_root_path)
         required_patches = self._preflight_checks(required_patches, source_files_path)
+        angle_mac1_drivers = self._extract_angle_mac1_driver_versions(required_patches)
         helpers = sys_patch_helpers.SysPatchHelpers(self.constants)
 
         for patch in required_patches:
@@ -735,7 +736,27 @@ class PatchSysVolume:
         if "Intel Broadwell" in required_patches or "Metal 3802 Common" in required_patches:
             helpers.clear_graphics_caches(target_data_mount=target_data_mount)
 
+        if angle_mac1_drivers:
+            helpers.install_angle_metal_compat_dylib(self.mount_location)
+
         self._write_patchset(required_patches)
+
+
+    @staticmethod
+    def _extract_angle_mac1_driver_versions(required_patches: dict) -> dict[str, str]:
+        versions: dict[str, str] = {}
+        for patch_key, bundle_name, _, _ in sys_patch_helpers.SysPatchHelpers.ANGLE_MAC1_DRIVER_TARGETS:
+            if patch_key not in required_patches:
+                continue
+            bundle_version = (
+                required_patches[patch_key]
+                .get(PatchType.OVERWRITE_SYSTEM_VOLUME, {})
+                .get("/System/Library/Extensions", {})
+                .get(bundle_name)
+            )
+            if bundle_version:
+                versions[bundle_name] = bundle_version
+        return versions
 
 
     def _resolve_metallib_support_pkg(self) -> str:
@@ -896,6 +917,14 @@ class PatchSysVolume:
                         source_files_path,
                         bundle_version=shared_ver,
                     )
+
+        # Weakly link MTLGPUFamilyMac1 Metal drivers against libAngleMetalCompat.dylib
+        angle_mac1_drivers = self._extract_angle_mac1_driver_versions(required_patches)
+        if angle_mac1_drivers:
+            sys_patch_helpers.SysPatchHelpers(self.constants).angle_metal_compat_link_drivers(
+                source_files_path,
+                angle_mac1_drivers,
+            )
 
         # Fix 12.5-25 AMD Vega/Navi IOConnectCallMethod selectors for 12.5-23.4 kexts
         if self._target_os >= os_data.os_data.tahoe and ("AMD Vega" in required_patches or "AMD Navi" in required_patches):
