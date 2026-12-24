@@ -7,8 +7,10 @@ import os
 import sys
 import time
 import argparse
+import subprocess
 
 from pathlib import Path
+from typing import Optional
 
 from ci_tooling.build_modules import (
     application,
@@ -16,6 +18,43 @@ from ci_tooling.build_modules import (
     package,
     sign_notarize
 )
+
+
+def resolve_git_branch(
+    git_branch: Optional[str],
+    release_tag: Optional[str] = None,
+    repo_root: Optional[Path] = None,
+) -> Optional[str]:
+    """
+    Resolve the git ref embedded into Info.plist so tagged release builds do not
+    fall back to an untagged branch name and trigger self-update loops.
+    """
+    if release_tag:
+        tag = release_tag.removeprefix("refs/tags/").strip()
+        if tag:
+            return f"refs/tags/{tag}"
+
+    branch = git_branch.strip() if isinstance(git_branch, str) else None
+    if branch and (branch.startswith("refs/tags/") or branch.startswith("refs/pull/")):
+        return branch
+
+    if branch in (None, "", "main", "refs/heads/main"):
+        try:
+            proc = subprocess.run(
+                ["git", "describe", "--exact-match", "--tags", "HEAD"],
+                cwd=repo_root or Path(__file__).resolve().parent,
+                stdout=subprocess.PIPE,
+                stderr=subprocess.DEVNULL,
+                text=True,
+                check=False,
+            )
+            exact_tag = proc.stdout.strip()
+            if proc.returncode == 0 and exact_tag:
+                return f"refs/tags/{exact_tag}"
+        except OSError:
+            pass
+
+    return git_branch
 
 
 def main() -> None:
@@ -37,6 +76,7 @@ def main() -> None:
 
     # GitHub Actions CI/CD Parameters
     parser.add_argument("--git-branch", type=str, help="Git Branch", default=None)
+    parser.add_argument("--release-tag", type=str, help="Explicit release tag to embed as refs/tags/<tag>", default=None)
     parser.add_argument("--git-commit-url", type=str, help="Git Commit URL", default=None)
     parser.add_argument("--git-commit-date", type=str, help="Git Commit Date", default=None)
 
@@ -78,7 +118,10 @@ def main() -> None:
         sys.exit(0)
 
     # Set 'Current Working Directory' to script directory
-    os.chdir(Path(__file__).resolve().parent)
+    repo_root = Path(__file__).resolve().parent
+    os.chdir(repo_root)
+
+    resolved_git_branch = resolve_git_branch(args.git_branch, release_tag=args.release_tag, repo_root=repo_root)
 
     build_standard = args.build_variant in ("standard", "all")
     build_ocpbp = args.build_variant in ("ocpbp", "all")
@@ -118,7 +161,7 @@ def main() -> None:
         if build_standard:
             application.GenerateApplication(
                 reset_pyinstaller_cache=args.reset_pyinstaller_cache,
-                git_branch=args.git_branch,
+                git_branch=resolved_git_branch,
                 git_commit_url=args.git_commit_url,
                 git_commit_date=args.git_commit_date,
                 analytics_key=args.analytics_key,
@@ -140,7 +183,7 @@ def main() -> None:
         if build_ocpbp:
             application.GenerateApplication(
                 reset_pyinstaller_cache=args.reset_pyinstaller_cache and not build_standard,
-                git_branch=args.git_branch,
+                git_branch=resolved_git_branch,
                 git_commit_url=args.git_commit_url,
                 git_commit_date=args.git_commit_date,
                 analytics_key=args.analytics_key,

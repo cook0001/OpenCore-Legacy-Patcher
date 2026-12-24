@@ -243,6 +243,132 @@ class CheckBinaryUpdatesTests(unittest.TestCase):
             self.assertTrue(checker_test.check_if_newer("3.1.0"))
             self.assertFalse(checker_test.check_if_newer("3.0.0-patchcraft.7"))
 
+    def test_bare_patchcraft_tag_and_pr_branch_do_not_self_update_or_downgrade(self) -> None:
+        release_pc9 = {
+            "tag_name": "3.0.0-patchcraft.9",
+            "published_at": "2026-12-23T04:48:37Z",
+            "target_commitish": "d33b108cedf49da158b3baf7db7ef9e7d672ea48",
+            "assets": [{"name": "OpenCore-Patcher.pkg", "browser_download_url": "https://example.com/pc9.pkg"}],
+        }
+        release_pc10 = {
+            "tag_name": "3.0.0-patchcraft.10",
+            "published_at": "2026-12-24T04:48:37Z",
+            "assets": [{"name": "OpenCore-Patcher.pkg", "browser_download_url": "https://example.com/pc10.pkg"}],
+        }
+        release_310 = {
+            "tag_name": "3.1.0",
+            "published_at": "2027-01-01T00:00:00Z",
+            "assets": [{"name": "OpenCore-Patcher.pkg", "browser_download_url": "https://example.com/310.pkg"}],
+        }
+
+        # Bare PatchCraft tag (missing refs/tags/ prefix) suppresses self-update, upgrades to pc10
+        c_bare = _make_constants("3.0.0")
+        c_bare.commit_info = ("3.0.0-patchcraft.9", "2026-12-23T04:00:00Z", "")
+        resp_pc9 = mock.MagicMock(status_code=200)
+        resp_pc9.json.return_value = release_pc9
+        with mock.patch.object(updates.network_handler.NetworkUtilities, "get", return_value=resp_pc9):
+            checker_bare = updates.CheckBinaryUpdates(c_bare)
+            self.assertEqual(checker_bare.local_version, "3.0.0-patchcraft.9")
+            self.assertFalse(checker_bare.check_if_newer("3.0.0-patchcraft.9"))
+            self.assertTrue(checker_bare.check_if_newer("3.0.0-patchcraft.10"))
+            self.assertIsNone(checker_bare.check_binary_updates())
+
+        resp_pc10 = mock.MagicMock(status_code=200)
+        resp_pc10.json.return_value = release_pc10
+        with mock.patch.object(updates.network_handler.NetworkUtilities, "get", return_value=resp_pc10):
+            checker_bare_up = updates.CheckBinaryUpdates(c_bare)
+            details = checker_bare_up.check_binary_updates()
+            self.assertIsNotNone(details)
+            self.assertEqual(details["Version"], "3.0.0-patchcraft.10")
+
+        # Bare PatchCraft tag with Commit Date >= newer release published_at still upgrades
+        c_bare_late = _make_constants("3.0.0")
+        c_bare_late.commit_info = ("3.0.0-patchcraft.9", "2026-12-25T00:00:00Z", "")
+        with mock.patch.object(updates.network_handler.NetworkUtilities, "get", return_value=resp_pc10):
+            details = updates.CheckBinaryUpdates(c_bare_late).check_binary_updates()
+            self.assertIsNotNone(details)
+            self.assertEqual(details["Version"], "3.0.0-patchcraft.10")
+
+        # PR build (refs/pull/9/merge) is not downgraded to same-base 3.0.0-patchcraft.9,
+        # but is notified for higher base release 3.1.0.
+        c_pr = _make_constants("3.0.0")
+        c_pr.commit_info = (
+            "refs/pull/9/merge",
+            "2026-12-23 11:27:06 +0000",
+            "https://github.com/cook0001/OpenCore-Legacy-Patcher/commit/39c0fdd4ddbf915a549354b46bcf70fbc02fc70a",
+        )
+        with mock.patch.object(updates.network_handler.NetworkUtilities, "get", return_value=resp_pc9):
+            checker_pr = updates.CheckBinaryUpdates(c_pr)
+            self.assertIsNone(checker_pr.check_binary_updates())
+            self.assertFalse(checker_pr.check_if_newer("3.0.0-patchcraft.9"))
+            self.assertTrue(checker_pr.check_if_newer("3.1.0"))
+
+        resp_310 = mock.MagicMock(status_code=200)
+        resp_310.json.return_value = release_310
+        with mock.patch.object(updates.network_handler.NetworkUtilities, "get", return_value=resp_310):
+            checker_pr_up = updates.CheckBinaryUpdates(c_pr)
+            self.assertEqual(checker_pr_up.check_binary_updates()["Version"], version.parse("3.1.0"))
+
+    def test_untagged_main_build_commit_date_and_sha_suppression(self) -> None:
+        release_pc9 = {
+            "tag_name": "3.0.0-patchcraft.9",
+            "published_at": "2026-12-23T04:48:37Z",
+            "target_commitish": "d33b108cedf49da158b3baf7db7ef9e7d672ea48",
+            "assets": [{"name": "OpenCore-Patcher.pkg", "browser_download_url": "https://example.com/pc9.pkg"}],
+        }
+        release_310 = {
+            "tag_name": "3.1.0",
+            "published_at": "2026-12-20T00:00:00Z",
+            "assets": [{"name": "OpenCore-Patcher.pkg", "browser_download_url": "https://example.com/310.pkg"}],
+        }
+        resp_pc9 = mock.MagicMock(status_code=200)
+        resp_pc9.json.return_value = release_pc9
+        resp_310 = mock.MagicMock(status_code=200)
+        resp_310.json.return_value = release_310
+
+        # Newer untagged main commit -> skip older same-base release
+        c_newer = _make_constants("3.0.0")
+        c_newer.commit_info = (
+            "main",
+            "2026-12-23T11:10:38Z",
+            "https://github.com/cook0001/OpenCore-Legacy-Patcher/commit/41b40c4830000000000000000000000000000000",
+        )
+        with mock.patch.object(updates.network_handler.NetworkUtilities, "get", return_value=resp_pc9):
+            self.assertIsNone(updates.CheckBinaryUpdates(c_newer).check_binary_updates())
+
+        # Higher base release (3.1.0) is ALWAYS offered regardless of commit date
+        with mock.patch.object(updates.network_handler.NetworkUtilities, "get", return_value=resp_310):
+            self.assertEqual(updates.CheckBinaryUpdates(c_newer).check_binary_updates()["Version"], version.parse("3.1.0"))
+
+        # Older untagged main commit -> still upgrades to newer 3.0.0-patchcraft.9
+        c_older = _make_constants("3.0.0")
+        c_older.commit_info = (
+            "main",
+            "2026-12-18T10:00:00Z",
+            "https://github.com/cook0001/OpenCore-Legacy-Patcher/commit/1111111111111111111111111111111111111111",
+        )
+        with mock.patch.object(updates.network_handler.NetworkUtilities, "get", return_value=resp_pc9):
+            details = updates.CheckBinaryUpdates(c_older).check_binary_updates()
+            self.assertIsNotNone(details)
+            self.assertEqual(details["Version"], "3.0.0-patchcraft.9")
+
+        # Matching commit SHA with older timestamp -> suppresses self-update
+        c_same_sha = _make_constants("3.0.0")
+        c_same_sha.commit_info = (
+            "main",
+            "2026-12-22T20:25:36-06:00",
+            "https://github.com/cook0001/OpenCore-Legacy-Patcher/commit/d33b108cedf49da158b3baf7db7ef9e7d672ea48",
+        )
+        with mock.patch.object(updates.network_handler.NetworkUtilities, "get", return_value=resp_pc9):
+            self.assertIsNone(updates.CheckBinaryUpdates(c_same_sha).check_binary_updates())
+
+        # Also applies to prerelease list fallback path
+        latest_404 = mock.MagicMock(status_code=404)
+        list_ok = mock.MagicMock(status_code=200)
+        list_ok.json.return_value = [release_pc9]
+        with mock.patch.object(updates.network_handler.NetworkUtilities, "get", side_effect=[latest_404, list_ok]):
+            self.assertIsNone(updates.CheckBinaryUpdates(c_newer).check_binary_updates())
+
 
 class UpdatePanelTests(unittest.TestCase):
     def _make_panel_stub(self, ocpbp: bool = False):
