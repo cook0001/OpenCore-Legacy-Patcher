@@ -281,6 +281,14 @@ class CheckBinaryUpdatesTests(unittest.TestCase):
             self.assertIsNotNone(details)
             self.assertEqual(details["Version"], "3.0.0-patchcraft.10")
 
+        # Bare PatchCraft tag with Commit Date >= newer release published_at still upgrades
+        c_bare_late = _make_constants("3.0.0")
+        c_bare_late.commit_info = ("3.0.0-patchcraft.9", "2026-12-25T00:00:00Z", "")
+        with mock.patch.object(updates.network_handler.NetworkUtilities, "get", return_value=resp_pc10):
+            details = updates.CheckBinaryUpdates(c_bare_late).check_binary_updates()
+            self.assertIsNotNone(details)
+            self.assertEqual(details["Version"], "3.0.0-patchcraft.10")
+
         # PR build (refs/pull/9/merge) is not downgraded to same-base 3.0.0-patchcraft.9,
         # but is notified for higher base release 3.1.0.
         c_pr = _make_constants("3.0.0")

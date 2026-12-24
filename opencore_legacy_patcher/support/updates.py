@@ -157,6 +157,8 @@ class CheckBinaryUpdates:
         """
         if not isinstance(release_data, dict) or not self.constants.commit_info:
             return False
+        if isinstance(self.local_version, str):
+            return False
         branch_ref = (self.constants.commit_info[0] or "").strip()
         if not branch_ref or branch_ref.startswith("refs/tags/"):
             return False
