@@ -20,6 +20,7 @@ from ..support import (
     defaults,
     generate_smbios,
     network_handler,
+    updates,
 )
 from ..datasets import (
     model_array,
@@ -663,7 +664,7 @@ class SettingsPanel(wx.Panel):
     def _build_app_stats(self, page: wx.Window, col: wx.BoxSizer) -> None:
         lines = (
             f"Application Information:\n"
-            f"    Application Version: {self.constants.patcher_version}\n"
+            f"    Application Version: {updates.format_current_version(self.constants)}\n"
             f"    PatcherSupportPkg Version: {self.constants.patcher_support_pkg_version}\n"
             f"    Application Path: {self.constants.launcher_binary}\n"
             f"    Application Mount: {self.constants.payload_path}\n\n"
@@ -913,8 +914,11 @@ class SettingsPanel(wx.Panel):
             btn.Disable()
 
         initial_branches = ["main"]
-        if self.constants.commit_info[0] not in ["Running from source", "Built from source"]:
-            initial_branches = [self.constants.commit_info[0].split("/")[-1]]
+        commit_ref = (self.constants.commit_info[0] or "").strip() if self.constants.commit_info else ""
+        if commit_ref.startswith("refs/heads/"):
+            branch_name = commit_ref.removeprefix("refs/heads/").strip()
+            if branch_name:
+                initial_branches = [branch_name]
 
         def _fetch_branches() -> None:
             branches = list(initial_branches)

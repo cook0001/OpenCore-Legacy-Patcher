@@ -6,6 +6,7 @@ import wx
 import logging
 
 from .. import constants
+from ..support import updates
 
 from ..wx_gui import gui_support, gui_strings
 
@@ -43,8 +44,8 @@ class AboutFrame(wx.Frame):
         title.SetFont(gui_support.font_factory(18, wx.FONTWEIGHT_BOLD))
         sizer.Add(title, 0, wx.ALIGN_CENTER_HORIZONTAL)
 
-        nightly = " (Nightly)" if not (self.constants.commit_info[0] or "").startswith("refs/tags") else ""
-        version_text = f"Version {self.constants.patcher_version}{nightly}"
+        current_version = updates.format_current_version(self.constants)
+        version_text = f"Version {current_version}"
         if getattr(self.constants, "ocpbp_bundled_build", False):
             version_text += f" (OCPBP {self.constants.ocpbp_version})"
         version = wx.StaticText(panel, label=version_text)
@@ -52,15 +53,21 @@ class AboutFrame(wx.Frame):
         version.SetForegroundColour(wx.Colour(128, 128, 128))
         sizer.Add(version, 0, wx.ALIGN_CENTER_HORIZONTAL | wx.TOP | wx.BOTTOM, 4)
 
-        branch_ref = (self.constants.commit_info[0] or "").strip()
-        commit_date = (self.constants.commit_info[1] or "").strip()
+        commit_info = getattr(self.constants, "commit_info", None) or (None, None, None)
+        branch_ref = (commit_info[0] or "").strip() if isinstance(commit_info[0], str) else ""
+        commit_date = (commit_info[1] or "").strip() if len(commit_info) > 1 and isinstance(commit_info[1], str) else ""
+        has_date = bool(commit_date and commit_date != "Not applicable")
         if branch_ref and branch_ref not in ("Running from source", "Built from source"):
             short_ref = branch_ref.removeprefix("refs/heads/").removeprefix("refs/tags/")
-            meta_text = f"{short_ref} • {commit_date}" if commit_date and commit_date != "Not applicable" else short_ref
-            meta = wx.StaticText(panel, label=meta_text)
-            meta.SetFont(gui_support.font_factory(11, wx.FONTWEIGHT_NORMAL))
-            meta.SetForegroundColour(wx.Colour(128, 128, 128))
-            sizer.Add(meta, 0, wx.ALIGN_CENTER_HORIZONTAL | wx.BOTTOM, 4)
+            if short_ref == current_version:
+                meta_text = commit_date if has_date else ""
+            else:
+                meta_text = f"{short_ref} • {commit_date}" if has_date else short_ref
+            if meta_text:
+                meta = wx.StaticText(panel, label=meta_text)
+                meta.SetFont(gui_support.font_factory(11, wx.FONTWEIGHT_NORMAL))
+                meta.SetForegroundColour(wx.Colour(128, 128, 128))
+                sizer.Add(meta, 0, wx.ALIGN_CENTER_HORIZONTAL | wx.BOTTOM, 4)
 
         desc = wx.StaticText(panel, label=gui_strings.ABOUT["tagline"], style=wx.ALIGN_CENTER_HORIZONTAL)
         desc.SetFont(gui_support.font_factory(12, wx.FONTWEIGHT_NORMAL))

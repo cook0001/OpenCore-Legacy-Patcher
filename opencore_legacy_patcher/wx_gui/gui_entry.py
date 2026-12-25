@@ -10,7 +10,7 @@ import logging
 from Cocoa import NSApp, NSApplication
 
 from .. import constants
-from ..support import global_settings
+from ..support import global_settings, updates
 from ..sys_patch.patchsets import HardwarePatchsetDetection
 from ..wx_gui import gui_main_menu, gui_cache_os_update
 
@@ -45,7 +45,7 @@ class EntryPoint:
         NSApplication.sharedApplication()
         NSApp().activateIgnoringOtherApps_(True)
 
-    def start(self, entry: str = SupportedEntryPoints.MAIN_MENU, start_patching: bool = False) -> None:
+    def start(self, entry: str = SupportedEntryPoints.MAIN_MENU, start_patching: bool = False, update_info: dict = None) -> None:
         """
         Launches entry point for the wxPython GUI
         """
@@ -62,16 +62,20 @@ class EntryPoint:
             entry = SupportedEntryPoints.SYS_PATCH
             initial_kwargs["patches"] = HardwarePatchsetDetection(constants=self.constants).device_properties
             initial_kwargs["action"] = "revert" if "--gui_unpatch" in sys.argv else "patch"
+        elif entry == SupportedEntryPoints.UPDATE_APP and isinstance(update_info, dict):
+            if update_info.get("Link"):
+                initial_kwargs["url"] = update_info["Link"]
+            if update_info.get("Version") is not None:
+                initial_kwargs["version_label"] = str(update_info["Version"])
 
         logging.info(f"Entry point set: {entry}")
 
         # Normally set by main.py, but transitions from CLI mode may not have this set
         self.constants.gui_mode = True
 
-        nightly = " (Nightly)" if not (self.constants.commit_info[0] or "").startswith("refs/tags") else ""
         self.frame = gui_main_menu.MainFrame(
             None,
-            title=f"{self.constants.patcher_name} {self.constants.patcher_version}{nightly}",
+            title=f"{self.constants.patcher_name} {updates.format_current_version(self.constants)}",
             global_constants=self.constants,
             initial_view=entry,
             **initial_kwargs,

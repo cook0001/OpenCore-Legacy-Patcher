@@ -148,6 +148,7 @@ jobs:
           fi
 
           /Library/Frameworks/Python.framework/Versions/3.11/bin/python3 - <<'PY'
+          import os
           import plistlib
           from pathlib import Path
 
@@ -157,6 +158,15 @@ jobs:
           assert "OCPBPVersion" not in std, "Standard build must not define OCPBPVersion"
           assert ocp.get("OCPBPEnabled") is True, f"Expected OCPBP OCPBPEnabled=True, got {ocp.get('OCPBPEnabled')}"
           assert ocp.get("OCPBPVersion"), "OCPBP build must define OCPBPVersion"
+
+          if os.environ.get("GITHUB_EVENT_NAME") == "release":
+              expected_ref = f"refs/tags/{os.environ['GITHUB_REF_NAME']}"
+              assert std.get("Github", {}).get("Branch") == expected_ref, (
+                  f"Expected standard Github.Branch={expected_ref}, got {std.get('Github', {}).get('Branch')}"
+              )
+              assert ocp.get("Github", {}).get("Branch") == expected_ref, (
+                  f"Expected OCPBP Github.Branch={expected_ref}, got {ocp.get('Github', {}).get('Branch')}"
+              )
           PY
 
           if [ -n "$ORG_MAC_DEVELOPER_ID_APPLICATION_IDENTITY" ] && [ -n "$ORG_MAC_NOTARIZATION_APPLE_ID" ]; then

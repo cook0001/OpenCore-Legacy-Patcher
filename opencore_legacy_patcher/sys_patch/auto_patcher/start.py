@@ -73,7 +73,10 @@ class StartAutomaticPatching:
                         webbrowser.open(update_info["Github Link"])
                         return
                     if action == "update":
-                        gui_entry.EntryPoint(self.constants).start(entry=gui_entry.SupportedEntryPoints.UPDATE_APP)
+                        gui_entry.EntryPoint(self.constants).start(
+                            entry=gui_entry.SupportedEntryPoints.UPDATE_APP,
+                            update_info=update_info,
+                        )
                         return
                     if action == "skip":
                         updates.CheckBinaryUpdates.skip_version(version)
@@ -98,10 +101,11 @@ class StartAutomaticPatching:
                     if patches[patch] is True and not patch.startswith("Settings") and not patch.startswith("Validation"):
                         patch_string += f"- {patch}\n"
 
+                current_ver = updates.format_current_version(self.constants)
                 if update_check_failed:
-                    warning_str = f"""\n\nWARNING: We're unable to verify whether there are any new releases of OpenCore Legacy Patcher on Github. Be aware that you may be using an outdated version for this OS. If you're unsure, verify on Github that OpenCore Legacy Patcher {self.constants.patcher_version} is the latest official release"""
+                    warning_str = f"""\n\nWARNING: We're unable to verify whether there are any new releases of OpenCore Legacy Patcher on Github. Be aware that you may be using an outdated version for this OS. If you're unsure, verify on Github that OpenCore Legacy Patcher {current_ver} is the latest official release"""
                 elif skipped_newer_version:
-                    warning_str = f"\n\nNOTE: OpenCore Legacy Patcher {skipped_newer_version} is available on GitHub (currently running {self.constants.patcher_version})."
+                    warning_str = f"\n\nNOTE: OpenCore Legacy Patcher {skipped_newer_version} is available on GitHub (currently running {current_ver})."
                 else:
                     logging.info("- No new binaries found on Github, proceeding with patching")
                     warning_str = ""
@@ -132,53 +136,62 @@ class StartAutomaticPatching:
     def _prompt_update_dialog(self, update_info: dict) -> str:
         import wx
         import wx.html2
-        import markdown2
-        from ...wx_gui import gui_support
+        from ...wx_gui import gui_strings, gui_support
 
         version = update_info["Version"]
-        changelog = update_info.get("Changelog") or (
-            "## Unable to fetch changelog\n\n"
-            "Please check the Github page for more information about this release."
-        )
-        html_markdown = markdown2.markdown(changelog, extras=["tables"]).replace("<a href=", "<a target='_blank' href=")
-        nightly = " (Nightly)" if not (self.constants.commit_info[0] or "").startswith("refs/tags") else ""
-        html_code = (
-            f"<html><head><style>{css_data.updater_css}</style></head>"
-            f"<body class='markdown-body'>{html_markdown}</body></html>"
-        )
+        changelog = update_info.get("Changelog") or gui_strings.MAIN_MENU["changelog_unavailable"]
+        current_version = updates.format_current_version(self.constants)
+        html_code = updates.render_changelog_html(changelog, css_data.updater_css)
 
         app = wx.App()
-        mainframe = wx.Frame(None, -1, "OpenCore Legacy Patcher")
-        frame = wx.Dialog(None, -1, title="", size=(650, 500))
+        app.SetAppName(self.constants.patcher_name)
         try:
-            frame.SetMinSize((650, 500))
-            frame.SetWindowStyle(wx.STAY_ON_TOP)
+            from Cocoa import NSApp, NSApplication
+            NSApplication.sharedApplication()
+            NSApp().activateIgnoringOtherApps_(True)
+        except Exception:
+            pass
+
+        mainframe = wx.Frame(None, -1, gui_strings.APP_NAME)
+        frame = wx.Dialog(
+            None,
+            -1,
+            title=gui_strings.APP_NAME,
+            size=(660, 520),
+            style=wx.DEFAULT_DIALOG_STYLE | wx.RESIZE_BORDER | wx.STAY_ON_TOP,
+        )
+        try:
+            frame.SetMinSize((620, 460))
 
             ID_SKIP = wx.NewId()
             ID_GITHUB = wx.NewId()
             ID_UPDATE = wx.NewId()
 
             panel = wx.Panel(frame)
-            title_text = wx.StaticText(panel, label="A new version of OpenCore Legacy Patcher is available!")
-            description = wx.StaticText(
-                panel,
-                label=f"OpenCore Legacy Patcher {version} is now available - You have {self.constants.patcher_version}{nightly}. Would you like to update?",
+            raw_title = gui_strings.MAIN_MENU["update_available_title"]
+            raw_desc = gui_strings.MAIN_MENU["update_available_desc"].format(
+                new_version=version,
+                current_version=current_version,
             )
+
+            title_text = wx.StaticText(panel, label=raw_title, style=wx.ALIGN_CENTER_HORIZONTAL)
+            description = wx.StaticText(panel, label=raw_desc, style=wx.ALIGN_CENTER_HORIZONTAL)
             title_text.SetFont(gui_support.font_factory(19, wx.FONTWEIGHT_BOLD))
             description.SetFont(gui_support.font_factory(13, wx.FONTWEIGHT_NORMAL))
 
             web_view = wx.html2.WebView.New(panel, style=wx.BORDER_SUNKEN)
             web_view.SetPage(html_code, "")
+            web_view.Bind(wx.html2.EVT_WEBVIEW_NAVIGATING, self._onWebviewNav)
             web_view.Bind(wx.html2.EVT_WEBVIEW_NEWWINDOW, self._onWebviewNav)
             web_view.EnableContextMenu(False)
 
-            skip_button = wx.Button(panel, ID_SKIP, label="Skip This Version")
+            skip_button = wx.Button(panel, ID_SKIP, label=gui_strings.MAIN_MENU["skip_version"])
             skip_button.Bind(wx.EVT_BUTTON, lambda event: frame.EndModal(ID_SKIP))
-            close_button = wx.Button(panel, label="Ignore")
+            close_button = wx.Button(panel, wx.ID_CANCEL, label="Ignore")
             close_button.Bind(wx.EVT_BUTTON, lambda event: frame.EndModal(wx.ID_CANCEL))
-            view_button = wx.Button(panel, ID_GITHUB, label="View on GitHub")
+            view_button = wx.Button(panel, ID_GITHUB, label=gui_strings.MAIN_MENU["view_github"])
             view_button.Bind(wx.EVT_BUTTON, lambda event: frame.EndModal(ID_GITHUB))
-            install_button = wx.Button(panel, label="Download and Install")
+            install_button = wx.Button(panel, ID_UPDATE, label=gui_strings.MAIN_MENU["download_install"])
             install_button.Bind(wx.EVT_BUTTON, lambda event: frame.EndModal(ID_UPDATE))
             install_button.SetDefault()
 
@@ -189,11 +202,36 @@ class StartAutomaticPatching:
             buttonsizer.Add(install_button, 0, wx.ALIGN_CENTRE | wx.LEFT, 5)
 
             sizer = wx.BoxSizer(wx.VERTICAL)
-            sizer.Add(title_text, 0, wx.ALIGN_CENTRE | wx.TOP, 20)
-            sizer.Add(description, 0, wx.ALIGN_CENTRE | wx.BOTTOM, 20)
-            sizer.Add(web_view, 1, wx.EXPAND | wx.LEFT | wx.RIGHT, 10)
-            sizer.Add(buttonsizer, 0, wx.ALIGN_RIGHT | wx.ALL, 20)
+            sizer.Add(title_text, 0, wx.EXPAND | wx.TOP | wx.LEFT | wx.RIGHT, 20)
+            sizer.AddSpacer(8)
+            sizer.Add(description, 0, wx.EXPAND | wx.LEFT | wx.RIGHT, 20)
+            sizer.AddSpacer(14)
+            sizer.Add(web_view, 1, wx.EXPAND | wx.LEFT | wx.RIGHT, 12)
+            sizer.Add(buttonsizer, 0, wx.ALIGN_RIGHT | wx.ALL, 16)
             panel.SetSizer(sizer)
+
+            last_wrap_width = [-1]
+
+            def _rewrap(width: int) -> None:
+                avail = max(320, width - 40)
+                if avail == last_wrap_width[0]:
+                    return
+                last_wrap_width[0] = avail
+                title_text.SetLabel(raw_title)
+                title_text.Wrap(avail)
+                description.SetLabel(raw_desc)
+                description.Wrap(avail)
+                panel.Layout()
+
+            def _on_resize(event):
+                event.Skip()
+                client_w = panel.GetClientSize().GetWidth()
+                if client_w > 0:
+                    _rewrap(client_w)
+
+            panel.Bind(wx.EVT_SIZE, _on_resize)
+            _rewrap(frame.GetClientSize().GetWidth() or 660)
+            frame.Bind(wx.EVT_CLOSE, lambda event: frame.EndModal(wx.ID_CANCEL))
             frame.Centre()
 
             result = frame.ShowModal()
@@ -212,8 +250,10 @@ class StartAutomaticPatching:
 
 
     def _onWebviewNav(self, event):
-        url = event.GetURL()
-        webbrowser.open(url)
+        url = event.GetURL() or ""
+        if url.startswith(("https://", "http://")):
+            event.Veto()
+            webbrowser.open(url)
 
 
     def _determine_if_versions_match(self):

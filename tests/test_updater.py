@@ -1,3 +1,6 @@
+import importlib.machinery
+import importlib.util
+import plistlib
 import tempfile
 import types
 import unittest
@@ -667,7 +670,7 @@ class AutoPatchStartTests(unittest.TestCase):
             runner.start_auto_patch()
         mock_skip.assert_called_once_with(info["Version"])
 
-        # 4. Clicking "update" launches UPDATE_APP and stops without root-patch checks
+        # 4. Clicking "update" launches UPDATE_APP with update_info and stops without root-patch checks
         with mock.patch.object(updates.CheckBinaryUpdates, "should_auto_check", return_value=True), \
              mock.patch.object(updates.CheckBinaryUpdates, "is_version_skipped", return_value=False), \
              mock.patch.object(updates.CheckBinaryUpdates, "check_binary_updates", return_value=info), \
@@ -676,6 +679,226 @@ class AutoPatchStartTests(unittest.TestCase):
              mock.patch("opencore_legacy_patcher.sys_patch.auto_patcher.start.utilities.check_seal", side_effect=AssertionError("should stop")):
             runner.start_auto_patch()
         mock_entry.return_value.start.assert_called_once()
+        self.assertEqual(mock_entry.return_value.start.call_args.kwargs.get("update_info"), info)
+
+    def test_webview_nav_opens_only_http_urls_and_vetoes(self) -> None:
+        c = _make_constants("3.0.0")
+        runner = auto_patch_start.StartAutomaticPatching(c)
+
+        http_event = mock.MagicMock()
+        http_event.GetURL.return_value = "https://github.com/cook0001/OpenCore-Legacy-Patcher/compare/3.0.0-patchcraft.9...3.0.0-patchcraft.10"
+        with mock.patch("opencore_legacy_patcher.sys_patch.auto_patcher.start.webbrowser.open") as mock_open:
+            runner._onWebviewNav(http_event)
+        http_event.Veto.assert_called_once()
+        mock_open.assert_called_once_with(http_event.GetURL.return_value)
+
+        blank_event = mock.MagicMock()
+        blank_event.GetURL.return_value = "about:blank"
+        with mock.patch("opencore_legacy_patcher.sys_patch.auto_patcher.start.webbrowser.open") as mock_open:
+            runner._onWebviewNav(blank_event)
+        blank_event.Veto.assert_not_called()
+        mock_open.assert_not_called()
+
+
+class VersionFormattingAndChangelogHtmlTests(unittest.TestCase):
+    def test_format_current_version_and_is_tagged_release(self) -> None:
+        c = _make_constants("3.0.0")
+
+        c.commit_info = ("refs/tags/3.0.0-patchcraft.10", "2026-12-23", "")
+        self.assertTrue(updates.is_tagged_release(c.commit_info))
+        self.assertEqual(updates.format_current_version(c), "3.0.0-patchcraft.10")
+
+        c.commit_info = ("refs/tags/3.0.0-patchcraft.10-angle-test.1", "2026-12-24", "")
+        self.assertTrue(updates.is_tagged_release(c.commit_info))
+        self.assertEqual(updates.format_current_version(c), "3.0.0-patchcraft.10-angle-test.1")
+
+        c.commit_info = ("3.0.0-patchcraft.10", "2026-12-23", "")
+        self.assertTrue(updates.is_tagged_release(c.commit_info))
+        self.assertEqual(updates.format_current_version(c), "3.0.0-patchcraft.10")
+
+        c.commit_info = ("refs/tags/3.0.0", "2026-12-01", "")
+        self.assertTrue(updates.is_tagged_release(c.commit_info))
+        self.assertEqual(updates.format_current_version(c), "3.0.0")
+
+        for untagged in ("refs/heads/main", "refs/pull/19/merge", "Running from source", "Built from source", None):
+            c.commit_info = (untagged, "2026-12-23", "")
+            self.assertFalse(updates.is_tagged_release(c.commit_info))
+            self.assertEqual(updates.format_current_version(c), "3.0.0 (Nightly)")
+
+    def test_render_changelog_html_linkifies_bare_urls_without_corrupting_html_or_code(self) -> None:
+        md = (
+            "**Full Changelog**: https://github.com/cook0001/OpenCore-Legacy-Patcher/compare/3.0.0-patchcraft.9...3.0.0-patchcraft.10\n\n"
+            "- Issue (https://github.com/dortania/OpenCore-Legacy-Patcher/issues/1192).\n"
+            "- Wiki https://en.wikipedia.org/wiki/Mac_(computer).\n"
+            "- Markdown [Repo](https://github.com/cook0001/OpenCore-Legacy-Patcher)\n"
+            '- Raw <a href="https://example.com/raw">raw link</a>\n'
+            "- Inline code `https://code.example.com/raw`\n\n"
+            "```text\n"
+            "https://fenced.example.com/block\n"
+            "```\n"
+        )
+        html = updates.render_changelog_html(md, css="body { margin: 0; }")
+        self.assertIn("<meta charset='utf-8'>", html)
+        self.assertIn("<meta name='color-scheme' content='light dark'>", html)
+        self.assertIn(
+            '<a target="_blank" rel="noopener noreferrer" href="https://github.com/cook0001/OpenCore-Legacy-Patcher/compare/3.0.0-patchcraft.9...3.0.0-patchcraft.10">'
+            "https://github.com/cook0001/OpenCore-Legacy-Patcher/compare/3.0.0-patchcraft.9...3.0.0-patchcraft.10</a>",
+            html,
+        )
+        self.assertIn(
+            '(<a target="_blank" rel="noopener noreferrer" href="https://github.com/dortania/OpenCore-Legacy-Patcher/issues/1192">'
+            "https://github.com/dortania/OpenCore-Legacy-Patcher/issues/1192</a>).",
+            html,
+        )
+        self.assertIn(
+            '<a target="_blank" rel="noopener noreferrer" href="https://en.wikipedia.org/wiki/Mac_(computer)">'
+            "https://en.wikipedia.org/wiki/Mac_(computer)</a>.",
+            html,
+        )
+        self.assertIn('<a target="_blank" rel="noopener noreferrer" href="https://github.com/cook0001/OpenCore-Legacy-Patcher">Repo</a>', html)
+        self.assertIn('<a target="_blank" rel="noopener noreferrer" href="https://example.com/raw">raw link</a>', html)
+        self.assertNotIn('href="<a ', html)
+        self.assertIn("<code>https://code.example.com/raw</code>", html)
+        self.assertNotIn('href="https://code.example.com/raw"', html)
+        self.assertNotIn('href="https://fenced.example.com/block"', html)
+
+    def test_prerelease_latest_match_avoids_redundant_releases_list_call(self) -> None:
+        c = _make_constants("3.0.0")
+        c.commit_info = ("refs/tags/3.0.0-patchcraft.10", "2026-12-23", "")
+
+        proxy_resp = mock.MagicMock(status_code=200)
+        proxy_resp.json.return_value = {
+            "tag_name": "3.0.0-patchcraft.10",
+            "prerelease": True,
+            "assets": [{"name": "OpenCore-Patcher.pkg", "browser_download_url": "https://example.com/pc10.pkg"}],
+        }
+        with mock.patch.object(updates.network_handler.NetworkUtilities, "get", return_value=proxy_resp) as mock_get:
+            checker = updates.CheckBinaryUpdates(c)
+            self.assertIsNone(checker.check_binary_updates())
+        mock_get.assert_called_once()
+
+        # Non-prerelease older /releases/latest still falls back to /releases list for fork prereleases
+        c_old = _make_constants("3.0.0")
+        c_old.commit_info = ("refs/tags/3.0.0-patchcraft.9", "2026-12-22", "")
+        stable_resp = mock.MagicMock(status_code=200)
+        stable_resp.json.return_value = {
+            "tag_name": "2.4.1",
+            "prerelease": False,
+            "assets": [{"name": "OpenCore-Patcher.pkg", "browser_download_url": "https://example.com/241.pkg"}],
+        }
+        list_resp = mock.MagicMock(status_code=200)
+        list_resp.json.return_value = [
+            {
+                "tag_name": "3.0.0-patchcraft.10",
+                "draft": False,
+                "prerelease": True,
+                "assets": [{"name": "OpenCore-Patcher.pkg", "browser_download_url": "https://example.com/pc10.pkg"}],
+            }
+        ]
+        with mock.patch.object(updates.network_handler.NetworkUtilities, "get", side_effect=[stable_resp, list_resp]) as mock_get2:
+            details = updates.CheckBinaryUpdates(c_old).check_binary_updates()
+        self.assertIsNotNone(details)
+        self.assertEqual(details["Version"], "3.0.0-patchcraft.10")
+        self.assertEqual(mock_get2.call_count, 2)
+
+    def test_entry_point_forwards_update_info_and_uses_tag_in_window_title(self) -> None:
+        from opencore_legacy_patcher.wx_gui import gui_entry
+
+        c = _make_constants("3.0.0")
+        c.commit_info = ("refs/tags/3.0.0-patchcraft.9", "2026-12-22", "")
+        ep = gui_entry.EntryPoint(c)
+        ep._generate_base_data = lambda: setattr(ep, "app", mock.MagicMock())
+        ep.OnCloseFrame = lambda event=None: None
+        info = {"Version": "3.0.0-patchcraft.10", "Link": "https://example.com/pc10.pkg"}
+
+        with (
+            mock.patch("opencore_legacy_patcher.wx_gui.gui_entry.gui_main_menu.MainFrame") as mock_frame,
+            mock.patch("opencore_legacy_patcher.wx_gui.gui_entry.atexit.register"),
+        ):
+            ep.start(entry=gui_entry.SupportedEntryPoints.UPDATE_APP, update_info=info)
+
+        mock_frame.assert_called_once()
+        kwargs = mock_frame.call_args.kwargs
+        self.assertEqual(kwargs["title"], "OpenCore Legacy Patcher 3.0.0-patchcraft.9")
+        self.assertEqual(kwargs["initial_view"], gui_entry.SupportedEntryPoints.UPDATE_APP)
+        self.assertEqual(kwargs["url"], "https://example.com/pc10.pkg")
+        self.assertEqual(kwargs["version_label"], "3.0.0-patchcraft.10")
+
+    def test_solarium_and_nightly_branch_guards_handle_none_and_tags(self) -> None:
+        from opencore_legacy_patcher.wx_gui import gui_settings
+
+        c = _make_constants("3.0.0")
+        c.detected_os = 25
+        c.commit_info = (None, None, None)
+        self.assertTrue(gui_support.CheckProperties(c).host_is_solarium())
+
+        c.commit_info = ("refs/tags/3.0.0-patchcraft.10", "2026-12-23", "")
+        self.assertFalse(gui_support.CheckProperties(c).host_is_solarium())
+
+        c.commit_info = ("3.0.0-patchcraft.10", "2026-12-23", "")
+        self.assertFalse(gui_support.CheckProperties(c).host_is_solarium())
+
+        for commit_ref, expected_branch in [
+            (None, "main"),
+            ("refs/tags/3.0.0-patchcraft.10", "main"),
+            ("refs/pull/19/merge", "main"),
+            ("refs/heads/feature/test", "feature/test"),
+        ]:
+            panel = gui_settings.SettingsPanel.__new__(gui_settings.SettingsPanel)
+            panel.constants = _make_constants("3.0.0")
+            panel.constants.commit_info = (commit_ref, None, None)
+            panel._fetching_nightly_branches = False
+            captured = {}
+
+            def _fake_finish(btn, branches, fetched):
+                captured["branches"] = branches
+
+            panel._finish_nightly_selection = _fake_finish
+
+            class _ImmediateThread:
+                def __init__(self, target, daemon=True):
+                    self._target = target
+
+                def start(self):
+                    self._target()
+
+            with (
+                mock.patch("opencore_legacy_patcher.wx_gui.gui_settings.threading.Thread", _ImmediateThread),
+                mock.patch("opencore_legacy_patcher.wx_gui.gui_settings.network_handler.NetworkUtilities.get", return_value=None),
+                mock.patch("opencore_legacy_patcher.wx_gui.gui_settings.wx.CallAfter", side_effect=lambda fn, *a: fn(*a)),
+            ):
+                panel.on_nightly(None)
+
+            self.assertEqual(captured["branches"], [expected_branch])
+
+    def test_build_project_resolve_git_branch_prefers_release_tag_and_tz_aware_commit_date(self) -> None:
+        from ci_tooling.build_modules import application
+
+        script_path = Path(__file__).resolve().parent.parent / "Build-Project.command"
+        loader = importlib.machinery.SourceFileLoader("build_project_cmd_test", str(script_path))
+        spec = importlib.util.spec_from_loader(loader.name, loader)
+        mod = importlib.util.module_from_spec(spec)
+        loader.exec_module(mod)
+
+        self.assertEqual(mod.resolve_git_branch("refs/heads/main", release_tag="3.0.0-patchcraft.11"), "refs/tags/3.0.0-patchcraft.11")
+
+        tags_output = types.SimpleNamespace(
+            returncode=0,
+            stdout="3.0.0-patchcraft.10-angle-test.1\n3.0.0-patchcraft.10\n",
+        )
+        with mock.patch.object(mod.subprocess, "run", return_value=tags_output):
+            self.assertEqual(mod.resolve_git_branch("refs/heads/main"), "refs/tags/3.0.0-patchcraft.10")
+
+        with tempfile.TemporaryDirectory() as tmp:
+            app_dir = Path(tmp) / "OpenCore-Patcher.app" / "Contents"
+            app_dir.mkdir(parents=True)
+            with (app_dir / "Info.plist").open("wb") as handle:
+                plistlib.dump({"CFBundleName": "OpenCore Legacy Patcher"}, handle)
+
+            gen = application.GenerateApplication(git_branch="refs/heads/main", output_dir=Path(tmp))
+            gen._embed_git_data()
+            data = plistlib.loads((app_dir / "Info.plist").read_bytes())
+            self.assertIsNotNone(updates._parse_iso_datetime(data["Github"]["Commit Date"]))
 
 
 if __name__ == "__main__":
