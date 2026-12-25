@@ -141,6 +141,75 @@ class SysPatchHelpers:
 
 
     @staticmethod
+    def _macho_code_directory_info(data: Union[bytes, bytearray]) -> Optional[tuple[int, bytes]]:
+        """
+        Inspect an embedded 64-bit Mach-O LC_CODE_SIGNATURE and return
+        (cd_flags, cdhash_20) for the SHA-256 CodeDirectory (falling back to
+        the primary slot 0 CodeDirectory if no SHA-256 slot is present).
+        Returns None if no valid CodeDirectory is present.
+        """
+        if len(data) < 32:
+            return None
+
+        magic, _, _, _, ncmds, _, _, _ = struct.unpack_from("<IIIIIIII", data, 0)
+        if magic != 0xFEEDFACF:
+            return None
+
+        dataoff = 0
+        datasize = 0
+        off = 32
+        for _ in range(ncmds):
+            if off + 8 > len(data):
+                return None
+            cmd, cmdsize = struct.unpack_from("<II", data, off)
+            if cmdsize < 8 or off + cmdsize > len(data):
+                return None
+            if cmd == 0x1D and cmdsize >= 16:  # LC_CODE_SIGNATURE
+                dataoff, datasize = struct.unpack_from("<II", data, off + 8)
+                break
+            off += cmdsize
+
+        if dataoff == 0 or datasize < 12 or dataoff + datasize > len(data):
+            return None
+
+        sb_end = dataoff + datasize
+        sb_magic, _, sb_count = struct.unpack_from(">III", data, dataoff)
+        if sb_magic != 0xFADE0CC0 or dataoff + 12 + sb_count * 8 > sb_end:
+            return None
+
+        fallback: Optional[tuple[int, bytes]] = None
+        for idx in range(sb_count):
+            slot_type, slot_off = struct.unpack_from(">II", data, dataoff + 12 + idx * 8)
+            if slot_type not in (0, 0x1000):
+                continue
+            cd_start = dataoff + slot_off
+            if cd_start + 40 > sb_end:
+                continue
+            cd_magic, cd_length, _, cd_flags = struct.unpack_from(">IIII", data, cd_start)
+            if cd_magic != 0xFADE0C02 or cd_length < 40 or cd_start + cd_length > sb_end:
+                continue
+            hash_type = data[cd_start + 37]
+            cd_blob = bytes(data[cd_start:cd_start + cd_length])
+            if hash_type == 2:
+                return (cd_flags, hashlib.sha256(cd_blob).digest()[:20])
+            if fallback is None and hash_type == 1:
+                fallback = (cd_flags, hashlib.sha1(cd_blob).digest())
+
+        return fallback
+
+
+    @classmethod
+    def _macho_is_adhoc_signed(cls, target: Union[Path, bytes, bytearray]) -> bool:
+        """
+        Return True if the 64-bit Mach-O has an embedded CodeDirectory with
+        CS_ADHOC (0x2) set.
+        """
+        data = target.read_bytes() if isinstance(target, Path) else target
+        info = cls._macho_code_directory_info(data)
+        return bool(info is not None and (info[0] & 0x2) != 0)
+
+
+    @staticmethod
     def _adhoc_resign_macho(data: bytearray, identifier: str, bundle_root: Optional[Path] = None) -> None:
         """
         Rebuilds an embedded Mach-O 64-bit LC_CODE_SIGNATURE in place with an
@@ -242,7 +311,7 @@ class SysPatchHelpers:
         data[dataoff:dataoff + datasize] = superblob.ljust(datasize, b"\x00")
 
 
-    def bdw_igc_patch(self, source_files_path: Union[str, Path], bundle_version: str = "12.7.6") -> None:
+    def bdw_igc_patch(self, source_files_path: Union[str, Path], bundle_version: str = "12.7.6") -> bool:
         """
         Apply Broadwell (Gen8) compiler fixes to Monterey libigc.dylib:
 
@@ -388,13 +457,14 @@ class SysPatchHelpers:
         if modified:
             self._adhoc_resign_macho(data, "com.apple.libigc")
             path.write_bytes(data)
+        return self._macho_is_adhoc_signed(data)
 
 
     def intel_igil_max_work_group_size_patch(
         self,
         source_files_path: Union[str, Path],
         bundle_version: str = "12.7.6",
-    ) -> None:
+    ) -> bool:
         """
         Ignore unsupported air.max_work_group_size metadata in legacy Intel
         libIGIL-Metal.dylib (Haswell 12.7.6 and Ivy Bridge 11.7.10).
@@ -441,7 +511,7 @@ class SysPatchHelpers:
         for _, prefix, _ in variants:
             if prefix + nop12 + suffix in data:
                 logging.info(f"- {bundle_version} libIGIL-Metal.dylib air.max_work_group_size patch already applied")
-                return
+                return self._macho_is_adhoc_signed(data)
 
         matches = []
         for variant_label, prefix, call_bytes in variants:
@@ -462,6 +532,75 @@ class SysPatchHelpers:
         data[offset:offset + len(orig)] = patched
         self._adhoc_resign_macho(data, "libIGIL-Metal")
         path.write_bytes(data)
+        return self._macho_is_adhoc_signed(data)
+
+
+    def amd_gcn_tahoe_compat_patch(
+        self,
+        source_files_path: Union[str, Path],
+        bundle_version: str = "12.7.6-GCN-Extended-25",
+    ) -> bool:
+        """
+        Update GCN31001Compat.dylib inside 12.7.6-GCN-Extended-25
+        AMDMTLBronzeDriver.bundle so MTLTextureDescriptorInternal.descriptorPrivate
+        and MTLRenderPassDescriptorInternal._metal31001BronzeDescriptorPrivate
+        translate Tahoe's shifted private descriptor layouts for Monterey Bronze.
+
+        If the staged PatcherSupportPkg bundle already ships the updated shim
+        (e.g. a newer Dortania-signed PatcherSupportPkg release), leave the
+        bundle untouched so its original CA signature remains intact.
+
+        Returns True when the resulting bundle contains ad-hoc signed Mach-O
+        binaries (requiring amfi=0x80), or False when CA-signed.
+        """
+        bundle_dir = (
+            Path(source_files_path)
+            / bundle_version
+            / "System/Library/Extensions/AMDMTLBronzeDriver.bundle"
+        )
+        bronze_path = bundle_dir / "Contents/MacOS/AMDMTLBronzeDriver"
+        compat_path = bundle_dir / "Contents/MacOS/GCN31001Compat.dylib"
+        if not bronze_path.is_file() or not compat_path.is_file():
+            logging.info(f"Error: Could not find {compat_path}")
+            raise Exception("Failed to find AMDMTLBronzeDriver GCN31001Compat.dylib, cannot patch!!!")
+
+        existing_compat = compat_path.read_bytes()
+        if (
+            b"MTLTextureDescriptorInternal" in existing_compat
+            and b"MTLRenderPassDescriptorInternal" in existing_compat
+        ):
+            logging.info(f"- {bundle_version} GCN31001Compat.dylib already includes Tahoe texture/render-pass descriptor fixes")
+            return self._macho_is_adhoc_signed(existing_compat) or self._macho_is_adhoc_signed(bronze_path)
+
+        src_compat = Path(self.constants.gcn31001_compat_dylib_path)
+        if not src_compat.is_file():
+            raise Exception(f"Missing GCN31001Compat.dylib payload at {src_compat}")
+
+        new_compat = src_compat.read_bytes()
+        cd_info = self._macho_code_directory_info(new_compat)
+        if cd_info is None:
+            raise Exception(f"Invalid Mach-O code signature in {src_compat}")
+        _, new_cdhash = cd_info
+
+        logging.info(f"- Updating {bundle_version} GCN31001Compat.dylib for Tahoe texture/render-pass descriptor ABI")
+        compat_path.write_bytes(new_compat)
+        os.chmod(compat_path, 0o755)
+
+        code_resources_path = bundle_dir / "Contents/_CodeSignature/CodeResources"
+        if code_resources_path.is_file():
+            cr_data = plistlib.loads(code_resources_path.read_bytes())
+            files2 = cr_data.get("files2")
+            if isinstance(files2, dict) and "MacOS/GCN31001Compat.dylib" in files2:
+                files2["MacOS/GCN31001Compat.dylib"] = {
+                    "cdhash": new_cdhash,
+                    "requirement": f'cdhash H"{new_cdhash.hex()}"',
+                }
+                code_resources_path.write_bytes(plistlib.dumps(cr_data, fmt=plistlib.FMT_XML))
+
+        bronze_data = bytearray(bronze_path.read_bytes())
+        self._adhoc_resign_macho(bronze_data, "com.apple.AMDMTLBronzeDriver", bundle_root=bundle_dir)
+        bronze_path.write_bytes(bronze_data)
+        return self._macho_is_adhoc_signed(new_compat) or self._macho_is_adhoc_signed(bronze_data)
 
 
     def amd_tahoe_selector_patch(
@@ -469,7 +608,7 @@ class SysPatchHelpers:
         source_files_path: Union[str, Path],
         patch_vega: bool = True,
         patch_navi: bool = True,
-    ) -> None:
+    ) -> bool:
         """
         Restore Monterey 12.5 IOConnectCallMethod selectors in 12.5-25 AMD Vega and Navi
         userspace drivers so they match 12.5-23.4 AMDRadeonX5000/X6000.kext (where
@@ -555,6 +694,7 @@ class SysPatchHelpers:
         )
 
         root = Path(source_files_path)
+        any_adhoc = False
         for enabled, rel_path, identifier, sites in targets:
             if not enabled:
                 continue
@@ -582,6 +722,9 @@ class SysPatchHelpers:
             if modified:
                 self._adhoc_resign_macho(data, identifier, bundle_root=path.parents[2])
                 path.write_bytes(data)
+            if self._macho_is_adhoc_signed(data):
+                any_adhoc = True
+        return any_adhoc
 
 
     def amd_vega_iosurface_patch(self, source_files_path: Union[str, Path]) -> None:
@@ -626,6 +769,7 @@ class SysPatchHelpers:
         detected_os: Optional[int] = None,
         detected_os_minor: Optional[int] = None,
         detected_os_build: Optional[str] = None,
+        custom_signature_intact: bool = True,
     ):
         """
         Generate patchset file for user reference
@@ -672,7 +816,7 @@ class SysPatchHelpers:
             "Kernel Debug Kit Used": f"{kdk_string}",
             "Metal Library Used": f"{metallib_used_string}",
             "OS Version": f"{target_os}.{target_minor} ({target_build})",
-            "Custom Signature": bool(Path(self.constants.payload_local_binaries_root_path / ".signed").exists()),
+            "Custom Signature": bool(custom_signature_intact and Path(self.constants.payload_local_binaries_root_path / ".signed").exists()),
         }
 
         data.update(patchset)
@@ -761,7 +905,7 @@ class SysPatchHelpers:
         result = subprocess_wrapper.run_as_root([
             "/usr/bin/find", "-P", "-E", str(var_folders),
             "-maxdepth", "9", "-type", "f",
-            "-regex", f".*/C/([^/]+/)*com[.]apple[.]metal/16777236_({architectures})/functions[.](data|list)",
+            "-regex", f".*/C/([^/]+/)*com[.]apple[.]metal/16777236_({architectures})/functions[0-9]*[.](data|list)",
             "-delete",
         ], stdout=subprocess.PIPE, stderr=subprocess.STDOUT)
         if result.returncode != 0:

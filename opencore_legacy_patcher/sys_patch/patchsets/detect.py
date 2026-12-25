@@ -321,11 +321,37 @@ class HardwarePatchsetDetection:
         return utilities.check_secure_boot_level()
 
 
-    def _validation_check_amfi_enabled(self, level: amfi_detect.AmfiConfigDetectLevel) -> bool:
+    def _validation_check_amfi_enabled(
+        self,
+        level: amfi_detect.AmfiConfigDetectLevel,
+        requires_local_adhoc: bool = False,
+    ) -> bool:
         """
         Determine if AMFI is enabled
         """
-        return not amfi_detect.AmfiConfigurationDetection().check_config(self._override_amfi_level(level))
+        effective_level = level if requires_local_adhoc else self._override_amfi_level(level)
+        return not amfi_detect.AmfiConfigurationDetection().check_config(effective_level)
+
+
+    def _patchset_requires_local_adhoc_userspace(self, present_hardware: list[BaseHardware]) -> bool:
+        """
+        Return True when the detected patchset modifies userspace Metal/GL/IGC
+        binaries with local ad-hoc signatures, which AMFIPass cannot authorize
+        inside platform binaries such as WindowServer or MTLCompilerService.
+        """
+        for item in present_hardware:
+            if isinstance(item, (
+                intel_broadwell.IntelBroadwell,
+                intel_haswell.IntelHaswell,
+                intel_ivy_bridge.IntelIvyBridge,
+            )):
+                return True
+            if self._xnu_major >= os_data.tahoe.value:
+                if isinstance(item, (amd_vega.AMDVega, amd_navi.AMDNavi)):
+                    return True
+                if isinstance(item, amd_legacy_gcn.AMDLegacyGCN) and item._extended:
+                    return True
+        return False
 
 
     def _validation_check_whatevergreen_missing(self) -> bool:
@@ -629,6 +655,7 @@ class HardwarePatchsetDetection:
                 missing_kernel_debug_kit = not self._is_cached_kernel_debug_kit_present()
 
         requires_network_connection = missing_metallib_support_pkg or missing_kernel_debug_kit
+        requires_local_adhoc = self._patchset_requires_local_adhoc_userspace(present_hardware)
 
         requirements = {
             HardwarePatchsetSettings.KERNEL_DEBUG_KIT_REQUIRED:     requires_kernel_debug_kit,
@@ -641,7 +668,7 @@ class HardwarePatchsetDetection:
             HardwarePatchsetValidation.FILEVAULT_ENABLED:           self._validation_check_filevault_is_enabled(),
             HardwarePatchsetValidation.SIP_ENABLED:                 self._validation_check_system_integrity_protection_enabled(required_sip_configs),
             HardwarePatchsetValidation.SECURE_BOOT_MODEL_ENABLED:   self._validation_check_secure_boot_model_enabled(),
-            HardwarePatchsetValidation.AMFI_ENABLED:                self._validation_check_amfi_enabled(highest_amfi_level),
+            HardwarePatchsetValidation.AMFI_ENABLED:                self._validation_check_amfi_enabled(highest_amfi_level, requires_local_adhoc=requires_local_adhoc),
             HardwarePatchsetValidation.REPATCHING_NOT_SUPPORTED:    self._validation_check_repatching_not_possible(present_hardware),
             HardwarePatchsetValidation.WHATEVERGREEN_MISSING:       self._validation_check_whatevergreen_missing() if has_nvidia_web_drivers is True else False,
             HardwarePatchsetValidation.FORCE_OPENGL_MISSING:        self._validation_check_force_opengl_missing()  if has_nvidia_web_drivers is True else False,

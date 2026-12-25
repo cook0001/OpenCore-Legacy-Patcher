@@ -271,6 +271,9 @@ class PatcherValidation:
                 bundle_version="11.7.10",
             )
 
+            logging.info("Validating AMD GCN Tahoe GCN31001Compat patcher")
+            sys_patch_helpers.SysPatchHelpers(self.constants).amd_gcn_tahoe_compat_patch(self.constants.payload_local_binaries_root_path)
+
             logging.info("Validating AMD Tahoe selector patcher")
             sys_patch_helpers.SysPatchHelpers(self.constants).amd_tahoe_selector_patch(self.constants.payload_local_binaries_root_path)
 

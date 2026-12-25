@@ -362,6 +362,53 @@ class GenerateDefaults:
                     # Only disable AMFI if we officially support Ventura
                     self.constants.disable_amfi = True
 
+    def _requires_local_adhoc_userspace(self) -> bool:
+        """
+        Return True when OCLP locally modifies and ad-hoc re-signs userspace
+        Metal/GL/IGC libraries for this target. AMFIPass only trusts Dortania's
+        CA and cannot authorize ad-hoc libraries inside platform binaries such
+        as WindowServer or MTLCompilerService, so amfi=0x80 is required.
+        """
+        if self.host_is_target:
+            gpu_archs = [gpu.arch for gpu in self.constants.computer.gpus if gpu.class_code != 0xFFFFFFFF]
+            cpu = getattr(self.constants.computer, "cpu", None)
+            cpu_leafs = getattr(cpu, "leafs", None) or []
+            has_avx2 = "AVX2" in cpu_leafs
+            rosetta_active = bool(getattr(self.constants.computer, "rosetta_active", False))
+            target_os = self.constants.detected_os
+        else:
+            model_info = smbios_data.smbios_dictionary.get(self.model, {})
+            gpu_archs = model_info.get("Stock GPUs", [])
+            has_avx2 = model_info.get("CPU Generation", 0) >= cpu_data.CPUGen.haswell.value
+            rosetta_active = False
+            target_os = os_data.os_data.tahoe.value
+
+        if target_os >= os_data.os_data.ventura.value:
+            if any(
+                arch in (
+                    device_probe.Intel.Archs.Ivy_Bridge,
+                    device_probe.Intel.Archs.Haswell,
+                    device_probe.Intel.Archs.Broadwell,
+                )
+                for arch in gpu_archs
+            ):
+                return True
+
+        if target_os >= os_data.os_data.tahoe.value and not has_avx2:
+            for arch in gpu_archs:
+                if arch == device_probe.AMD.Archs.Legacy_GCN_7000 and rosetta_active:
+                    continue
+                if arch in (
+                    device_probe.AMD.Archs.Legacy_GCN_7000,
+                    device_probe.AMD.Archs.Legacy_GCN_8000,
+                    device_probe.AMD.Archs.Legacy_GCN_9000,
+                    device_probe.AMD.Archs.Vega,
+                    device_probe.AMD.Archs.Navi,
+                ):
+                    return True
+
+        return False
+
     def _check_amfipass_supported(self) -> None:
         """
         Check if root volume supports AMFIPass
@@ -369,9 +416,15 @@ class GenerateDefaults:
         The basic requirements of this function are:
         - The host is the target
         - Root volume doesn't have adhoc signed binaries
+        - Target will not receive locally ad-hoc-resigned userspace binaries
 
         If all of these conditions are met, it is safe to disable AMFI and CS_LV. Otherwise, for safety, leave it be.
         """
+
+        if self._requires_local_adhoc_userspace():
+            self.constants.disable_cs_lv = True
+            self.constants.disable_amfi = True
+            return
 
         if not self.host_is_target:
             # Unknown whether the host is using old binaries
@@ -380,7 +433,9 @@ class GenerateDefaults:
 
         # Check for adhoc signed binaries
         if self.constants.computer.oclp_sys_signed is False:
-            # Root patch with new binaries, then reboot
+            # Ensure amfi=0x80 is emitted for ad-hoc root volumes
+            if self.constants.disable_cs_lv is True:
+                self.constants.disable_amfi = True
             return
 
         # Note: simply checking the authority is not enough, as the authority can be spoofed

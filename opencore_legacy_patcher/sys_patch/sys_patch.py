@@ -122,6 +122,7 @@ class PatchSysVolume:
         self.needs_kmutil_exemptions = False # For '/Library/Extensions' rebuilds
         self.kdk_path = None
         self.metallib_path = None
+        self._userspace_adhoc_patched = False
 
         self._target_os = self.constants.detected_os
         self._target_os_minor = self.constants.detected_os_minor
@@ -589,6 +590,7 @@ class PatchSysVolume:
                 detected_os=self._target_os,
                 detected_os_minor=self._target_os_minor,
                 detected_os_build=self._target_os_build,
+                custom_signature_intact=not self._userspace_adhoc_patched,
             ):
                 logging.info("- Writing patchset information to Root Volume")
                 if Path(destination_path_file).exists():
@@ -868,6 +870,8 @@ class PatchSysVolume:
             mount_location=self.mount_location,
         ).clean_auxiliary_kc()
 
+        self._userspace_adhoc_patched = False
+
         # Make sure SNB kexts are compatible with the host
         if "Intel Sandy Bridge" in required_patches:
             sys_patch_helpers.SysPatchHelpers(self.constants).snb_board_id_patch(source_files_path)
@@ -880,7 +884,8 @@ class PatchSysVolume:
                 .get("/System/Library/Extensions", {})
                 .get("AppleIntelGraphicsShared.bundle", "12.7.6")
             )
-            sys_patch_helpers.SysPatchHelpers(self.constants).bdw_igc_patch(source_files_path, bundle_version=bdw_shared_ver)
+            if sys_patch_helpers.SysPatchHelpers(self.constants).bdw_igc_patch(source_files_path, bundle_version=bdw_shared_ver):
+                self._userspace_adhoc_patched = True
 
         # Ignore unsupported air.max_work_group_size metadata in Intel Haswell / Ivy Bridge libIGIL-Metal.dylib
         for intel_metal3802_key in ("Intel Haswell", "Intel Ivy Bridge"):
@@ -892,18 +897,35 @@ class PatchSysVolume:
                     .get("AppleIntelGraphicsShared.bundle")
                 )
                 if shared_ver:
-                    sys_patch_helpers.SysPatchHelpers(self.constants).intel_igil_max_work_group_size_patch(
+                    if sys_patch_helpers.SysPatchHelpers(self.constants).intel_igil_max_work_group_size_patch(
                         source_files_path,
                         bundle_version=shared_ver,
-                    )
+                    ):
+                        self._userspace_adhoc_patched = True
+
+        # Update 12.7.6-GCN-Extended-25 GCN31001Compat.dylib for Tahoe texture/render-pass descriptor layouts
+        if self._target_os >= os_data.os_data.tahoe and "AMD Legacy GCN Extended" in required_patches:
+            gcn_bronze_ver = (
+                required_patches["AMD Legacy GCN Extended"]
+                .get(PatchType.OVERWRITE_SYSTEM_VOLUME, {})
+                .get("/System/Library/Extensions", {})
+                .get("AMDMTLBronzeDriver.bundle")
+            )
+            if gcn_bronze_ver == "12.7.6-GCN-Extended-25":
+                if sys_patch_helpers.SysPatchHelpers(self.constants).amd_gcn_tahoe_compat_patch(
+                    source_files_path,
+                    bundle_version=gcn_bronze_ver,
+                ):
+                    self._userspace_adhoc_patched = True
 
         # Fix 12.5-25 AMD Vega/Navi IOConnectCallMethod selectors for 12.5-23.4 kexts
         if self._target_os >= os_data.os_data.tahoe and ("AMD Vega" in required_patches or "AMD Navi" in required_patches):
-            sys_patch_helpers.SysPatchHelpers(self.constants).amd_tahoe_selector_patch(
+            if sys_patch_helpers.SysPatchHelpers(self.constants).amd_tahoe_selector_patch(
                 source_files_path,
                 patch_vega="AMD Vega" in required_patches,
                 patch_navi="AMD Navi" in required_patches,
-            )
+            ):
+                self._userspace_adhoc_patched = True
 
         # Fix missed Monterey IOSurface::getPixelFormat() offset (0xa4 -> 0x80) in 12.5-23.4 AMDRadeonX5000.kext
         if (
