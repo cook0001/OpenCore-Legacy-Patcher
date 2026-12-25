@@ -2355,7 +2355,15 @@ class AmdGcnTahoeCompatAndAdhocAmfiTests(unittest.TestCase):
     def test_defaults_enables_amfi_disable_for_local_adhoc_targets_and_preserves_amfipass_otherwise(self):
         from opencore_legacy_patcher.support import defaults
 
-        def run_defaults(model, detected_os, gpu_arch, cpu_leafs, oclp_sys_signed=True, host_is_target=True):
+        def run_defaults(
+            model,
+            detected_os,
+            gpu_arch,
+            cpu_leafs,
+            oclp_sys_signed=True,
+            host_is_target=True,
+            psp_url=None,
+        ):
             gpu = types.SimpleNamespace(
                 arch=gpu_arch,
                 class_code=0x030000,
@@ -2365,6 +2373,8 @@ class AmdGcnTahoeCompatAndAdhocAmfiTests(unittest.TestCase):
                 vendor_id_unspoofed=0x1002,
             )
             c = _make_constants_for_host(model, gpus=[gpu])
+            if psp_url is not None:
+                c.url_patcher_support_pkg = psp_url
             c.detected_os = detected_os
             c.computer.cpu = types.SimpleNamespace(leafs=cpu_leafs)
             c.computer.oclp_sys_signed = oclp_sys_signed
@@ -2376,39 +2386,54 @@ class AmdGcnTahoeCompatAndAdhocAmfiTests(unittest.TestCase):
                 defaults.GenerateDefaults(model, host_is_target, c, ignore_settings_file=True)
             return c.disable_cs_lv, c.disable_amfi
 
-        # MacPro6,1 (non-AVX2 GCN) on Tahoe needs amfi=0x80 for local GCN31001Compat.dylib
+        # Default PatchCraft PatcherSupportPkg signs GCN/Broadwell/Vega fixes under PatchCraft Root CA -> no amfi=0x80
         self.assertEqual(
             run_defaults("MacPro6,1", os_data.os_data.tahoe.value, device_probe.AMD.Archs.Legacy_GCN_7000, ["SSE4.2"]),
-            (True, True),
-        )
-        # MacPro6,1 on Sequoia with signed payloads keeps AMFIPass without amfi=0x80
-        self.assertEqual(
-            run_defaults("MacPro6,1", os_data.os_data.sequoia.value, device_probe.AMD.Archs.Legacy_GCN_7000, ["SSE4.2"]),
             (False, False),
         )
-        # iMac15,1 (AVX2 GCN) on Tahoe uses stock Bronze -> keeps AMFIPass without amfi=0x80
-        self.assertEqual(
-            run_defaults("iMac15,1", os_data.os_data.tahoe.value, device_probe.AMD.Archs.Legacy_GCN_8000, ["SSE4.2", "AVX2"]),
-            (False, False),
-        )
-        # Broadwell on Tahoe patches libigc.dylib ad-hoc -> needs amfi=0x80
         self.assertEqual(
             run_defaults("MacBookPro12,1", os_data.os_data.tahoe.value, device_probe.Intel.Archs.Broadwell, ["SSE4.2", "AVX2"]),
-            (True, True),
+            (False, False),
         )
-        # Non-AVX2 Vega on Tahoe patches X5000MTLDriver ad-hoc -> needs amfi=0x80
         self.assertEqual(
             run_defaults("MacPro6,1", os_data.os_data.tahoe.value, device_probe.AMD.Archs.Vega, ["SSE4.2"]),
-            (True, True),
+            (False, False),
         )
-        # Already ad-hoc root volume on AVX2 GCN must also enable disable_amfi
+        # Already ad-hoc root volume still emits amfi=0x80 for safe upgrade
         self.assertEqual(
-            run_defaults("iMac15,1", os_data.os_data.tahoe.value, device_probe.AMD.Archs.Legacy_GCN_8000, ["SSE4.2", "AVX2"], oclp_sys_signed=False),
+            run_defaults("MacPro6,1", os_data.os_data.tahoe.value, device_probe.AMD.Archs.Legacy_GCN_7000, ["SSE4.2"], oclp_sys_signed=False),
             (True, True),
         )
 
-    def test_detect_blocks_amfipass_bypass_when_patchset_requires_local_adhoc(self):
-        def run_detect(model, gpu_arch, cpu_leafs, boot_args):
+        # Upstream Dortania PatcherSupportPkg still falls back to local ad-hoc -> amfi=0x80
+        dortania_url = "https://github.com/dortania/PatcherSupportPkg/releases/download/"
+        self.assertEqual(
+            run_defaults("MacPro6,1", os_data.os_data.tahoe.value, device_probe.AMD.Archs.Legacy_GCN_7000, ["SSE4.2"], psp_url=dortania_url),
+            (True, True),
+        )
+        self.assertEqual(
+            run_defaults("MacPro6,1", os_data.os_data.sequoia.value, device_probe.AMD.Archs.Legacy_GCN_7000, ["SSE4.2"], psp_url=dortania_url),
+            (False, False),
+        )
+        self.assertEqual(
+            run_defaults("iMac15,1", os_data.os_data.tahoe.value, device_probe.AMD.Archs.Legacy_GCN_8000, ["SSE4.2", "AVX2"], psp_url=dortania_url),
+            (False, False),
+        )
+        self.assertEqual(
+            run_defaults("MacBookPro12,1", os_data.os_data.tahoe.value, device_probe.Intel.Archs.Broadwell, ["SSE4.2", "AVX2"], psp_url=dortania_url),
+            (True, True),
+        )
+        self.assertEqual(
+            run_defaults("MacPro6,1", os_data.os_data.tahoe.value, device_probe.AMD.Archs.Vega, ["SSE4.2"], psp_url=dortania_url),
+            (True, True),
+        )
+        self.assertEqual(
+            run_defaults("iMac15,1", os_data.os_data.tahoe.value, device_probe.AMD.Archs.Legacy_GCN_8000, ["SSE4.2", "AVX2"], oclp_sys_signed=False, psp_url=dortania_url),
+            (True, True),
+        )
+
+    def test_detect_coretrust_anchor_and_dortania_amfipass_gating(self):
+        def run_detect(model, gpu_arch, cpu_leafs, boot_args, loaded_kexts, anchor_loaded=False, psp_url=None):
             gpu = types.SimpleNamespace(
                 arch=gpu_arch,
                 class_code=0x030000,
@@ -2418,6 +2443,8 @@ class AmdGcnTahoeCompatAndAdhocAmfiTests(unittest.TestCase):
                 force_compatible=False,
             )
             c = _make_constants_for_host(model, gpus=[gpu])
+            if psp_url is not None:
+                c.url_patcher_support_pkg = psp_url
             c.detected_os = os_data.os_data.tahoe.value
             c.detected_os_minor = 6
             c.detected_os_build = "25G342"
@@ -2430,7 +2457,8 @@ class AmdGcnTahoeCompatAndAdhocAmfiTests(unittest.TestCase):
                 return ""
 
             with (
-                mock.patch("opencore_legacy_patcher.sys_patch.patchsets.detect.utilities.check_kext_loaded", side_effect=lambda b: "1.4.1" if b == "com.dhinakg.AMFIPass" else False),
+                mock.patch("opencore_legacy_patcher.sys_patch.patchsets.detect.utilities.check_kext_loaded", side_effect=lambda b: loaded_kexts.get(b, False)),
+                mock.patch("opencore_legacy_patcher.sys_patch.patchsets.detect.utilities.check_coretrust_anchor_loaded", return_value=anchor_loaded),
                 mock.patch("opencore_legacy_patcher.detections.amfi_detect.utilities.get_nvram", side_effect=fake_nvram),
                 mock.patch("opencore_legacy_patcher.sys_patch.patchsets.detect.utilities.csr_decode", return_value=False),
                 mock.patch("opencore_legacy_patcher.sys_patch.patchsets.detect.utilities.check_secure_boot_level", return_value=False),
@@ -2449,14 +2477,19 @@ class AmdGcnTahoeCompatAndAdhocAmfiTests(unittest.TestCase):
                 )
             return det.device_properties[HardwarePatchsetValidation.AMFI_ENABLED]
 
-        # MacPro6,1 (non-AVX2 GCN) on Tahoe: AMFIPass alone must NOT bypass AMFI_ENABLED
-        self.assertTrue(run_detect("MacPro6,1", device_probe.AMD.Archs.Legacy_GCN_7000, ["SSE4.2"], ""))
-        # MacPro6,1 on Tahoe with amfi=0x80 passes AMFI check
-        self.assertFalse(run_detect("MacPro6,1", device_probe.AMD.Archs.Legacy_GCN_7000, ["SSE4.2"], "amfi=0x80"))
-        # iMac15,1 (AVX2 GCN) on Tahoe does not locally ad-hoc patch -> AMFIPass alone passes
-        self.assertFalse(run_detect("iMac15,1", device_probe.AMD.Archs.Legacy_GCN_8000, ["SSE4.2", "AVX2"], ""))
-        # Broadwell on Tahoe patches libigc ad-hoc -> AMFIPass alone must NOT bypass AMFI_ENABLED
-        self.assertTrue(run_detect("MacBookPro12,1", device_probe.Intel.Archs.Broadwell, ["SSE4.2", "AVX2"], ""))
+        # PatchCraft PatcherSupportPkg requires CoreTrustAnchor + PatchCraftAnchor (AMFIPass alone is not enough)
+        self.assertTrue(run_detect("MacPro6,1", device_probe.AMD.Archs.Legacy_GCN_7000, ["SSE4.2"], "", {"com.dhinakg.AMFIPass": "1.4.1"}, anchor_loaded=False))
+        self.assertTrue(run_detect("MacPro6,1", device_probe.AMD.Archs.Legacy_GCN_7000, ["SSE4.2"], "", {"org.legacymackexts.CoreTrustAnchor": "0.1.0"}, anchor_loaded=False))
+        self.assertFalse(run_detect("MacPro6,1", device_probe.AMD.Archs.Legacy_GCN_7000, ["SSE4.2"], "", {"org.legacymackexts.CoreTrustAnchor": "0.1.0"}, anchor_loaded=True))
+        self.assertFalse(run_detect("MacBookPro12,1", device_probe.Intel.Archs.Broadwell, ["SSE4.2", "AVX2"], "", {"org.legacymackexts.CoreTrustAnchor": "0.1.0"}, anchor_loaded=True))
+        self.assertFalse(run_detect("MacPro6,1", device_probe.AMD.Archs.Legacy_GCN_7000, ["SSE4.2"], "amfi=0x80", {}, anchor_loaded=False))
+
+        # Upstream Dortania PatcherSupportPkg retains AMFIPass + local ad-hoc gating
+        dortania_url = "https://github.com/dortania/PatcherSupportPkg/releases/download/"
+        self.assertTrue(run_detect("MacPro6,1", device_probe.AMD.Archs.Legacy_GCN_7000, ["SSE4.2"], "", {"com.dhinakg.AMFIPass": "1.4.1"}, psp_url=dortania_url))
+        self.assertFalse(run_detect("MacPro6,1", device_probe.AMD.Archs.Legacy_GCN_7000, ["SSE4.2"], "amfi=0x80", {"com.dhinakg.AMFIPass": "1.4.1"}, psp_url=dortania_url))
+        self.assertFalse(run_detect("iMac15,1", device_probe.AMD.Archs.Legacy_GCN_8000, ["SSE4.2", "AVX2"], "", {"com.dhinakg.AMFIPass": "1.4.1"}, psp_url=dortania_url))
+        self.assertTrue(run_detect("MacBookPro12,1", device_probe.Intel.Archs.Broadwell, ["SSE4.2", "AVX2"], "", {"com.dhinakg.AMFIPass": "1.4.1"}, psp_url=dortania_url))
 
 
 if __name__ == "__main__":

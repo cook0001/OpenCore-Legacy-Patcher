@@ -365,10 +365,13 @@ class GenerateDefaults:
     def _requires_local_adhoc_userspace(self) -> bool:
         """
         Return True when OCLP locally modifies and ad-hoc re-signs userspace
-        Metal/GL/IGC libraries for this target. AMFIPass only trusts Dortania's
-        CA and cannot authorize ad-hoc libraries inside platform binaries such
-        as WindowServer or MTLCompilerService, so amfi=0x80 is required.
+        Metal/GL/IGC libraries for this target. PatchCraft-signed
+        PatcherSupportPkg already bundles those fixes under PatchCraft Root CA,
+        so CoreTrustAnchor authorizes them without amfi=0x80.
         """
+        if self.constants.uses_patchcraft_support_pkg:
+            return False
+
         if self.host_is_target:
             gpu_archs = [gpu.arch for gpu in self.constants.computer.gpus if gpu.class_code != 0xFFFFFFFF]
             cpu = getattr(self.constants.computer, "cpu", None)

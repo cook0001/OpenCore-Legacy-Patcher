@@ -339,6 +339,9 @@ class HardwarePatchsetDetection:
         binaries with local ad-hoc signatures, which AMFIPass cannot authorize
         inside platform binaries such as WindowServer or MTLCompilerService.
         """
+        if self._constants.uses_patchcraft_support_pkg:
+            return False
+
         for item in present_hardware:
             if isinstance(item, (
                 intel_broadwell.IntelBroadwell,
@@ -409,8 +412,18 @@ class HardwarePatchsetDetection:
     @cache
     def _override_amfi_level(self, level: amfi_detect.AmfiConfigDetectLevel) -> amfi_detect.AmfiConfigDetectLevel:
         """
-        Override level required based on whether AMFIPass is loaded
+        Override level required based on whether the active signing trust kext is loaded
         """
+        if self._constants.uses_patchcraft_support_pkg:
+            ct_version = utilities.check_kext_loaded("org.legacymackexts.CoreTrustAnchor")
+            if ct_version:
+                if (
+                    packaging.version.parse(ct_version) >= packaging.version.parse(self._constants.coretrust_anchor_compatibility_version)
+                    and utilities.check_coretrust_anchor_loaded(self._constants.patchcraft_anchor_id)
+                ):
+                    return amfi_detect.AmfiConfigDetectLevel.NO_CHECK
+            return level
+
         amfipass_version = utilities.check_kext_loaded("com.dhinakg.AMFIPass")
         if amfipass_version:
             if packaging.version.parse(amfipass_version) >= packaging.version.parse(self._constants.amfipass_compatibility_version):

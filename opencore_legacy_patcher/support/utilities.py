@@ -630,6 +630,37 @@ def check_kext_loaded(bundle_id: str) -> str:
     return ""
 
 
+def check_coretrust_anchor_loaded(anchor_id: str) -> bool:
+    """
+    Check if CoreTrustAnchor.kext has registered the given anchor ID in IORegistry.
+    """
+    if not anchor_id:
+        return False
+    try:
+        proc = subprocess.run(
+            ["/usr/sbin/ioreg", "-r", "-c", "CoreTrustAnchor", "-a"],
+            stdout=subprocess.PIPE,
+            stderr=subprocess.PIPE,
+        )
+    except (OSError, subprocess.SubprocessError):
+        return False
+    if proc.returncode != 0 or not proc.stdout:
+        return False
+    try:
+        entries = plistlib.loads(proc.stdout)
+    except Exception:
+        return False
+    if not isinstance(entries, list):
+        return False
+    for entry in entries:
+        if not isinstance(entry, dict):
+            continue
+        loaded = entry.get("LoadedAnchors")
+        if isinstance(loaded, list) and anchor_id in loaded:
+            return True
+    return False
+
+
 def check_oclp_boot():
     if get_nvram("OCLP-Version", "4D1FDA02-38C7-4A6A-9CC6-4BCCA8B30102", decode=True):
         return True

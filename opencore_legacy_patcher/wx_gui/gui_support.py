@@ -123,7 +123,8 @@ class GaugePulseCallback:
 
         self.non_metal_alternative: bool = CheckProperties(global_constants).host_is_non_metal()
         if self.non_metal_alternative is True:
-            if CheckProperties(global_constants).host_psp_version() >= packaging.version.Version("1.1.2"):
+            host_props = CheckProperties(global_constants)
+            if host_props.host_psp_is_patchcraft() or host_props.host_psp_version() >= packaging.version.Version("1.1.2"):
                 self.non_metal_alternative = False
 
 
@@ -235,6 +236,19 @@ class CheckProperties:
             if smbios_data.smbios_dictionary[model]["CPU Generation"] >= gen:
                 return True
         return False
+
+
+    def host_psp_is_patchcraft(self) -> bool:
+        """
+        Check if root volume was patched using PatchCraft's PatcherSupportPkg
+        """
+        oclp_plist_path = "/System/Library/CoreServices/OpenCore-Legacy-Patcher.plist"
+        if not Path(oclp_plist_path).exists():
+            return False
+
+        oclp_plist = plistlib.load(open(oclp_plist_path, "rb"))
+        source = oclp_plist.get("PatcherSupportPkgSource", "")
+        return isinstance(source, str) and "cook0001/PatcherSupportPkg" in source
 
 
     def host_psp_version(self) -> packaging.version.Version:

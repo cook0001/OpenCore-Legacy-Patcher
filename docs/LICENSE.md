@@ -11,6 +11,8 @@ This patcher is made of multiple external applications from different people and
   * [RestrictEvents](https://github.com/acidanthera/RestrictEvents/blob/master/LICENSE.txt)
   * [FeatureUnlock](https://github.com/acidanthera/FeatureUnlock/blob/master/LICENSE.txt)
   * [Innie](https://github.com/cdf/Innie/blob/master/LICENSE.txt)
+  * [CoreTrustAnchor](https://github.com/cook0001/LegacyMacKexts/blob/main/LICENSE) (and `PatchCraftAnchor`, Copyright (c) 2026 Daniel Cook (cook0001))
+  * [GCN31001Compat.dylib](https://github.com/cook0001/PatcherSupportPkg/tree/master/src/GCN31001Compat) (Copyright (c) 2026 Daniel Cook (cook0001), BSD 3-Clause License)
 * GPL 2.0
   * [NVMeFix](https://github.com/acidanthera/NVMeFix/blob/master/LICENSE.txt)
 * All rights reserved to respective authors
@@ -19,6 +21,7 @@ This patcher is made of multiple external applications from different people and
   * [SurPlus](https://github.com/reenigneorcim/SurPlus) - Syncretic
   * [VMM Patch Set](https://github.com/dortania/OpenCore-Legacy-Patcher/blob/4a8f61a01da72b38a4b2250386cc4b497a31a839/payloads/Config/config.plist#L1222-L1281) - parrotgeek1
   * AMFIPass - Dhinak G
+  * [PatcherSupportPkg (PatchCraft fork)](https://github.com/cook0001/PatcherSupportPkg/blob/master/LICENSE.txt) - Apple Inc., ASentientBot, dosdude1, Khronokernel, Dortania contributors, and PatchCraft fork additions
   * Apple Binaries - Apple Inc.
   * All other patches - respective authors
 
