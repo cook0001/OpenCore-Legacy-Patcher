@@ -32,7 +32,7 @@ jobs:
         with:
           python-version: '3.11'
       - name: Install pure-Python dependencies
-        run: python3 -m pip install packaging py_sip_xnu requests
+        run: python3 -m pip install markdown2 packaging py_sip_xnu requests
       - name: Run unit test suite
         run: python3 -m unittest discover -s tests -v
       - name: Compile-check source and tests
