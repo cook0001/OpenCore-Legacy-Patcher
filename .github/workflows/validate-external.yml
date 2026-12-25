@@ -40,7 +40,7 @@ jobs:
 
   build:
     name: Validate (macOS)
-    runs-on: macos-latest
+    runs-on: macos-15
     steps:
       - uses: actions/checkout@v7
       - name: Install Python
