@@ -534,7 +534,12 @@ class SysPatchHelpersAndAutoPatcherTests(unittest.TestCase):
             helpers = sys_patch_helpers.SysPatchHelpers(c)
 
             def run_unprivileged(cmd, *args, **kwargs):
-                return subprocess.run(cmd, *args, **kwargs)
+                run_cmd = list(cmd)
+                if sys.platform != "darwin" and run_cmd[:3] == ["/usr/bin/find", "-P", "-E"]:
+                    run_cmd = [run_cmd[0], "-P", run_cmd[3], "-regextype", "posix-extended", *run_cmd[4:]]
+                res = subprocess.run(run_cmd, *args, **kwargs)
+                self.assertEqual(res.returncode, 0, res.stdout)
+                return res
 
             with mock.patch("opencore_legacy_patcher.sys_patch.sys_patch_helpers.subprocess_wrapper.run_as_root", side_effect=run_unprivileged):
                 helpers.clear_amd_shader_caches({"AMDMTLBronzeDriver.bundle"}, target_data_mount=data_mount)
