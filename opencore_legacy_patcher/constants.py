@@ -819,6 +819,10 @@ class Constants:
     def purge_pending_update_path(self):
         return self.payload_path / Path("Tools/purgePendingUpdate")
 
+    @property
+    def gcn31001_compat_dylib_path(self):
+        return self.payload_path / Path("Tools/GCN31001Compat.dylib")
+
     # Icons
     @property
     def icns_resource_path(self):

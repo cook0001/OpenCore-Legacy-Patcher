@@ -491,7 +491,7 @@ class SysPatchHelpersAndAutoPatcherTests(unittest.TestCase):
                 )
                 self.assertEqual(len(cmds), 1)
                 self.assertEqual(cmds[0][:4], ["/usr/bin/find", "-P", "-E", str(var_folders)])
-                self.assertIn("16777236_(400[0-5]|600[0-5])", " ".join(cmds[0]))
+                self.assertIn("16777236_(400[0-5]|600[0-5])/functions[0-9]*[.](data|list)", " ".join(cmds[0]))
 
                 # Unlock clears legacy uchg on C/WindowServer and T/WindowServer scoped to target_data_mount
                 cmds.clear()
@@ -502,6 +502,52 @@ class SysPatchHelpersAndAutoPatcherTests(unittest.TestCase):
                 self.assertIn(f"{var_folders}/*/*/T/WindowServer", joined)
                 self.assertIn("chflags nouchg", joined)
                 self.assertNotIn("chflags uchg", joined)
+
+    def test_amd_shader_cache_clearing_deletes_indexed_multi_gpu_caches(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            data_mount = Path(tmp) / "TargetData"
+            base_metal = data_mount / "private/var/folders/kq/hash0000gn/C/com.example.app/com.apple.metal"
+            nested_metal = data_mount / "private/var/folders/kq/hash0000gn/C/com.apple.nested/com.apple.nested/com.apple.metal"
+
+            should_delete = [
+                base_metal / "16777236_4000/functions.data",
+                base_metal / "16777236_4000/functions.list",
+                base_metal / "16777236_4000/functions1.data",
+                base_metal / "16777236_4000/functions1.list",
+                base_metal / "16777236_4000/functions10.data",
+                base_metal / "16777236_4000/functions10.list",
+                nested_metal / "16777236_4005/functions2.data",
+            ]
+            should_keep = [
+                base_metal / "16777236_4000/keep.txt",
+                base_metal / "16777236_4000/functions_custom.data",
+                base_metal / "16777236_5000/functions.data",
+                base_metal / "16777236_5000/functions1.list",
+                base_metal / "32023/libraries.data",
+            ]
+            for path in should_delete + should_keep:
+                path.parent.mkdir(parents=True, exist_ok=True)
+                path.write_bytes(b"cache")
+
+            c = _make_constants_for_host()
+            c.detected_os = os_data.os_data.tahoe.value
+            helpers = sys_patch_helpers.SysPatchHelpers(c)
+
+            def run_unprivileged(cmd, *args, **kwargs):
+                run_cmd = list(cmd)
+                if sys.platform != "darwin" and run_cmd[:3] == ["/usr/bin/find", "-P", "-E"]:
+                    run_cmd = [run_cmd[0], "-P", run_cmd[3], "-regextype", "posix-extended", *run_cmd[4:]]
+                res = subprocess.run(run_cmd, *args, **kwargs)
+                self.assertEqual(res.returncode, 0, res.stdout)
+                return res
+
+            with mock.patch("opencore_legacy_patcher.sys_patch.sys_patch_helpers.subprocess_wrapper.run_as_root", side_effect=run_unprivileged):
+                helpers.clear_amd_shader_caches({"AMDMTLBronzeDriver.bundle"}, target_data_mount=data_mount)
+
+            for path in should_delete:
+                self.assertFalse(path.exists(), f"Expected shader cache file to be deleted: {path}")
+            for path in should_keep:
+                self.assertTrue(path.exists(), f"Expected unrelated file to remain intact: {path}")
 
     def test_auto_patcher_installs_app_helper_symlink_and_launch_services_to_target_data(self):
         with tempfile.TemporaryDirectory() as tmp:
@@ -2146,6 +2192,271 @@ class Metal3802AndKeplerPatchsetTests(unittest.TestCase):
 
             self.assertTrue(any("Failed to relocate AppleMobileDevice.kext" in line for line in cm.output))
             log_mock.assert_called_once_with(fail_proc)
+
+
+class AmdGcnTahoeCompatAndAdhocAmfiTests(unittest.TestCase):
+    @staticmethod
+    def _build_signed_macho(identifier: str, extra_payload: bytes = b"", cd_flags: int = 0) -> bytearray:
+        import hashlib
+        import struct
+
+        dataoff = 0x3000
+        datasize = 0x2000
+        blob = bytearray(dataoff + datasize)
+        struct.pack_into("<IIIIIIII", blob, 0, 0xFEEDFACF, 0x01000007, 3, 6, 2, 72 + 16, 0, 0)
+        struct.pack_into("<II16sQQQQIIII", blob, 32, 0x19, 72, b"__TEXT\x00" + b"\x00" * 9, 0, dataoff, 0, dataoff, 7, 5, 0, 0)
+        struct.pack_into("<IIII", blob, 32 + 72, 0x1D, 16, dataoff, datasize)
+        if extra_payload:
+            blob[0x1000:0x1000 + len(extra_payload)] = extra_payload
+
+        ident_bytes = identifier.encode("utf-8") + b"\x00"
+        n_code_slots = dataoff // 4096
+        cd_fmt = ">9I4B4I4Q"
+        cd_header_size = struct.calcsize(cd_fmt)
+        hash_offset = cd_header_size + len(ident_bytes)
+        cd_length = hash_offset + n_code_slots * 32
+        sb_header_size = 20
+        sb_length = sb_header_size + cd_length
+        cd_header = struct.pack(
+            cd_fmt,
+            0xFADE0C02, cd_length, 0x20400, cd_flags,
+            hash_offset, cd_header_size, 0, n_code_slots,
+            dataoff, 32, 2, 0, 12,
+            0, 0, 0, 0,
+            0, 0, dataoff, 0,
+        )
+        hashes = b"".join(hashlib.sha256(blob[p:p + 4096]).digest() for p in range(0, dataoff, 4096))
+        superblob = struct.pack(">IIIII", 0xFADE0CC0, sb_length, 1, 0, sb_header_size) + cd_header + ident_bytes + hashes
+        blob[dataoff:dataoff + len(superblob)] = superblob
+        return blob
+
+    def test_amd_gcn_tahoe_compat_patch_updates_bundle_and_preserves_upstream_signed(self):
+        c = _make_constants_for_host()
+        helpers = sys_patch_helpers.SysPatchHelpers(c)
+
+        with tempfile.TemporaryDirectory() as tmp:
+            src_root = Path(tmp) / "Universal-Binaries"
+            bundle = src_root / "12.7.6-GCN-Extended-25/System/Library/Extensions/AMDMTLBronzeDriver.bundle"
+            (bundle / "Contents/MacOS").mkdir(parents=True)
+            _write_plist(bundle / "Contents/Info.plist", {"CFBundleIdentifier": "com.apple.AMDMTLBronzeDriver"})
+            _write_plist(
+                bundle / "Contents/_CodeSignature/CodeResources",
+                {
+                    "files": {},
+                    "files2": {
+                        "MacOS/GCN31001Compat.dylib": {
+                            "cdhash": b"\x11" * 20,
+                            "requirement": 'identifier GCN31001Compat and certificate root = H"c290d2bff240f4e990f7ac9b632f568d0e2a82f5"',
+                        }
+                    },
+                },
+            )
+            bronze_path = bundle / "Contents/MacOS/AMDMTLBronzeDriver"
+            compat_path = bundle / "Contents/MacOS/GCN31001Compat.dylib"
+
+            # 1. Old 2.0.12 CA-signed shim (lacks texture/render-pass descriptor classes)
+            bronze_path.write_bytes(self._build_signed_macho("com.apple.AMDMTLBronzeDriver", cd_flags=0x0))
+            compat_path.write_bytes(self._build_signed_macho("GCN31001Compat", b"MTLRenderPipelineDescriptorInternal", cd_flags=0x0))
+            self.assertFalse(helpers._macho_is_adhoc_signed(bronze_path))
+            self.assertFalse(helpers._macho_is_adhoc_signed(compat_path))
+
+            self.assertTrue(helpers.amd_gcn_tahoe_compat_patch(src_root))
+            self.assertEqual(compat_path.read_bytes(), c.gcn31001_compat_dylib_path.read_bytes())
+            self.assertTrue(helpers._macho_is_adhoc_signed(bronze_path))
+            self.assertTrue(helpers._macho_is_adhoc_signed(compat_path))
+
+            _, expected_cdhash = helpers._macho_code_directory_info(c.gcn31001_compat_dylib_path.read_bytes())
+            cr = plistlib.loads((bundle / "Contents/_CodeSignature/CodeResources").read_bytes())
+            entry = cr["files2"]["MacOS/GCN31001Compat.dylib"]
+            self.assertEqual(entry["cdhash"], expected_cdhash)
+            self.assertEqual(entry["requirement"], f'cdhash H"{expected_cdhash.hex()}"')
+
+            # Idempotent re-run still reports ad-hoc signed
+            self.assertTrue(helpers.amd_gcn_tahoe_compat_patch(src_root))
+
+            # 2. Upstream CA-signed shim that already contains both descriptor fixes stays untouched
+            upstream_bronze = bytes(self._build_signed_macho("com.apple.AMDMTLBronzeDriver", cd_flags=0x0))
+            upstream_compat = bytes(self._build_signed_macho(
+                "GCN31001Compat",
+                b"MTLTextureDescriptorInternal\x00MTLRenderPassDescriptorInternal",
+                cd_flags=0x0,
+            ))
+            bronze_path.write_bytes(upstream_bronze)
+            compat_path.write_bytes(upstream_compat)
+
+            self.assertFalse(helpers.amd_gcn_tahoe_compat_patch(src_root))
+            self.assertEqual(bronze_path.read_bytes(), upstream_bronze)
+            self.assertEqual(compat_path.read_bytes(), upstream_compat)
+            self.assertFalse(helpers._macho_is_adhoc_signed(bronze_path))
+
+    def test_preflight_tracks_userspace_adhoc_resign_in_custom_signature_plist(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            src_root = Path(tmp) / "Universal-Binaries"
+            bundle = src_root / "12.7.6-GCN-Extended-25/System/Library/Extensions/AMDMTLBronzeDriver.bundle"
+            bundle.mkdir(parents=True)
+            (src_root / ".signed").write_text("signed")
+
+            host_c = _make_constants_for_host("MacPro6,1")
+            host_c.detected_os = os_data.os_data.tahoe.value
+            host_c.detected_os_minor = 6
+            host_c.detected_os_build = "25G342"
+            host_c.detected_os_version = "26.7.3"
+
+            req_patches = {
+                "AMD Legacy GCN Extended": {
+                    PatchType.OVERWRITE_SYSTEM_VOLUME: {
+                        "/System/Library/Extensions": {
+                            "AMDMTLBronzeDriver.bundle": "12.7.6-GCN-Extended-25",
+                        }
+                    }
+                }
+            }
+
+            for adhoc_result, expected_custom_sig in ((True, False), (False, True)):
+                with (
+                    mock.patch.object(constants.Constants, "payload_local_binaries_root_path", new_callable=mock.PropertyMock, return_value=src_root),
+                    mock.patch("opencore_legacy_patcher.sys_patch.sys_patch.utilities.check_if_root_is_apfs_snapshot", return_value=False),
+                    _mock_root_volume_mount(),
+                    mock.patch("opencore_legacy_patcher.sys_patch.sys_patch.kernelcache.KernelCacheSupport"),
+                    mock.patch.object(sys_patch.PatchSysVolume, "_clean_skylight_plugins"),
+                    mock.patch.object(sys_patch.PatchSysVolume, "_delete_nonmetal_enforcement"),
+                    mock.patch.object(sys_patch.PatchSysVolume, "_delete_nonmetal_defaults"),
+                    mock.patch.object(sys_patch.PatchSysVolume, "_merge_kdk_with_root"),
+                    mock.patch(
+                        "opencore_legacy_patcher.sys_patch.sys_patch.sys_patch_helpers.SysPatchHelpers.amd_gcn_tahoe_compat_patch",
+                        return_value=adhoc_result,
+                    ) as gcn_mock,
+                ):
+                    psv = sys_patch.PatchSysVolume(
+                        "MacPro6,1",
+                        host_c,
+                        hardware_details={
+                            HardwarePatchsetSettings.KERNEL_DEBUG_KIT_REQUIRED: False,
+                            HardwarePatchsetSettings.METALLIB_SUPPORT_PKG_REQUIRED: False,
+                        },
+                    )
+                    psv._preflight_checks(req_patches, str(src_root))
+                    gcn_mock.assert_called_once_with(str(src_root), bundle_version="12.7.6-GCN-Extended-25")
+                    self.assertEqual(psv._userspace_adhoc_patched, adhoc_result)
+
+                    out_dir = Path(tmp) / f"plist_{adhoc_result}"
+                    helper = sys_patch_helpers.SysPatchHelpers(host_c)
+                    helper.generate_patchset_plist(
+                        req_patches,
+                        "OpenCore-Legacy-Patcher.plist",
+                        None,
+                        None,
+                        output_dir=out_dir,
+                        custom_signature_intact=not psv._userspace_adhoc_patched,
+                    )
+                    pdata = plistlib.loads((out_dir / "OpenCore-Legacy-Patcher.plist").read_bytes())
+                    self.assertEqual(pdata["Custom Signature"], expected_custom_sig)
+
+    def test_defaults_enables_amfi_disable_for_local_adhoc_targets_and_preserves_amfipass_otherwise(self):
+        from opencore_legacy_patcher.support import defaults
+
+        def run_defaults(model, detected_os, gpu_arch, cpu_leafs, oclp_sys_signed=True, host_is_target=True):
+            gpu = types.SimpleNamespace(
+                arch=gpu_arch,
+                class_code=0x030000,
+                device_id=0x679E,
+                vendor_id=0x1002,
+                device_id_unspoofed=0x679E,
+                vendor_id_unspoofed=0x1002,
+            )
+            c = _make_constants_for_host(model, gpus=[gpu])
+            c.detected_os = detected_os
+            c.computer.cpu = types.SimpleNamespace(leafs=cpu_leafs)
+            c.computer.oclp_sys_signed = oclp_sys_signed
+            with (
+                mock.patch("opencore_legacy_patcher.support.defaults.utilities.check_recovery", return_value=False),
+                mock.patch("opencore_legacy_patcher.support.defaults.global_settings.GlobalEnviromentSettings.read_property", return_value=None),
+                mock.patch("opencore_legacy_patcher.support.defaults.generate_smbios.set_smbios_model_spoof", return_value=model),
+            ):
+                defaults.GenerateDefaults(model, host_is_target, c, ignore_settings_file=True)
+            return c.disable_cs_lv, c.disable_amfi
+
+        # MacPro6,1 (non-AVX2 GCN) on Tahoe needs amfi=0x80 for local GCN31001Compat.dylib
+        self.assertEqual(
+            run_defaults("MacPro6,1", os_data.os_data.tahoe.value, device_probe.AMD.Archs.Legacy_GCN_7000, ["SSE4.2"]),
+            (True, True),
+        )
+        # MacPro6,1 on Sequoia with signed payloads keeps AMFIPass without amfi=0x80
+        self.assertEqual(
+            run_defaults("MacPro6,1", os_data.os_data.sequoia.value, device_probe.AMD.Archs.Legacy_GCN_7000, ["SSE4.2"]),
+            (False, False),
+        )
+        # iMac15,1 (AVX2 GCN) on Tahoe uses stock Bronze -> keeps AMFIPass without amfi=0x80
+        self.assertEqual(
+            run_defaults("iMac15,1", os_data.os_data.tahoe.value, device_probe.AMD.Archs.Legacy_GCN_8000, ["SSE4.2", "AVX2"]),
+            (False, False),
+        )
+        # Broadwell on Tahoe patches libigc.dylib ad-hoc -> needs amfi=0x80
+        self.assertEqual(
+            run_defaults("MacBookPro12,1", os_data.os_data.tahoe.value, device_probe.Intel.Archs.Broadwell, ["SSE4.2", "AVX2"]),
+            (True, True),
+        )
+        # Non-AVX2 Vega on Tahoe patches X5000MTLDriver ad-hoc -> needs amfi=0x80
+        self.assertEqual(
+            run_defaults("MacPro6,1", os_data.os_data.tahoe.value, device_probe.AMD.Archs.Vega, ["SSE4.2"]),
+            (True, True),
+        )
+        # Already ad-hoc root volume on AVX2 GCN must also enable disable_amfi
+        self.assertEqual(
+            run_defaults("iMac15,1", os_data.os_data.tahoe.value, device_probe.AMD.Archs.Legacy_GCN_8000, ["SSE4.2", "AVX2"], oclp_sys_signed=False),
+            (True, True),
+        )
+
+    def test_detect_blocks_amfipass_bypass_when_patchset_requires_local_adhoc(self):
+        def run_detect(model, gpu_arch, cpu_leafs, boot_args):
+            gpu = types.SimpleNamespace(
+                arch=gpu_arch,
+                class_code=0x030000,
+                device_id=0x679E,
+                vendor_id=0x1002,
+                disable_metal=False,
+                force_compatible=False,
+            )
+            c = _make_constants_for_host(model, gpus=[gpu])
+            c.detected_os = os_data.os_data.tahoe.value
+            c.detected_os_minor = 6
+            c.detected_os_build = "25G342"
+            c.detected_os_version = "26.7.3"
+            c.computer.cpu = types.SimpleNamespace(leafs=cpu_leafs)
+
+            def fake_nvram(var, uuid=None, decode=False):
+                if var == "boot-args":
+                    return boot_args
+                return ""
+
+            with (
+                mock.patch("opencore_legacy_patcher.sys_patch.patchsets.detect.utilities.check_kext_loaded", side_effect=lambda b: "1.4.1" if b == "com.dhinakg.AMFIPass" else False),
+                mock.patch("opencore_legacy_patcher.detections.amfi_detect.utilities.get_nvram", side_effect=fake_nvram),
+                mock.patch("opencore_legacy_patcher.sys_patch.patchsets.detect.utilities.csr_decode", return_value=False),
+                mock.patch("opencore_legacy_patcher.sys_patch.patchsets.detect.utilities.check_secure_boot_level", return_value=False),
+                mock.patch("opencore_legacy_patcher.sys_patch.patchsets.detect.HardwarePatchsetDetection._validation_check_filevault_is_enabled", return_value=False),
+                mock.patch("opencore_legacy_patcher.sys_patch.patchsets.detect.HardwarePatchsetDetection._validation_check_repatching_not_possible", return_value=False),
+                mock.patch("opencore_legacy_patcher.sys_patch.patchsets.detect.HardwarePatchsetDetection._validation_check_missing_network_connection", return_value=False),
+                mock.patch("opencore_legacy_patcher.sys_patch.patchsets.detect.HardwarePatchsetDetection._is_cached_kernel_debug_kit_present", return_value=True),
+                mock.patch("opencore_legacy_patcher.sys_patch.patchsets.detect.HardwarePatchsetDetection._is_cached_metallib_support_pkg_present", return_value=True),
+            ):
+                det = HardwarePatchsetDetection(
+                    c,
+                    xnu_major=os_data.os_data.tahoe.value,
+                    xnu_minor=6,
+                    os_build="25G342",
+                    os_version="26.7.3",
+                )
+            return det.device_properties[HardwarePatchsetValidation.AMFI_ENABLED]
+
+        # MacPro6,1 (non-AVX2 GCN) on Tahoe: AMFIPass alone must NOT bypass AMFI_ENABLED
+        self.assertTrue(run_detect("MacPro6,1", device_probe.AMD.Archs.Legacy_GCN_7000, ["SSE4.2"], ""))
+        # MacPro6,1 on Tahoe with amfi=0x80 passes AMFI check
+        self.assertFalse(run_detect("MacPro6,1", device_probe.AMD.Archs.Legacy_GCN_7000, ["SSE4.2"], "amfi=0x80"))
+        # iMac15,1 (AVX2 GCN) on Tahoe does not locally ad-hoc patch -> AMFIPass alone passes
+        self.assertFalse(run_detect("iMac15,1", device_probe.AMD.Archs.Legacy_GCN_8000, ["SSE4.2", "AVX2"], ""))
+        # Broadwell on Tahoe patches libigc ad-hoc -> AMFIPass alone must NOT bypass AMFI_ENABLED
+        self.assertTrue(run_detect("MacBookPro12,1", device_probe.Intel.Archs.Broadwell, ["SSE4.2", "AVX2"], ""))
 
 
 if __name__ == "__main__":
