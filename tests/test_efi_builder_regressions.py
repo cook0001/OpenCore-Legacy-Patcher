@@ -662,7 +662,7 @@ class EfiBuilderRegressionTests(unittest.TestCase):
                 pcie_webcam=False,
             )
 
-            self.assertEqual(c.patcher_support_pkg_version, "2.0.12")
+            self.assertEqual(c.patcher_support_pkg_version, "0.0.1")
             self.assertEqual(c.t1_key_store_tahoe_version, "1.3.0")
             self.assertEqual(c.legacy_wifi_compat_version, "1.0.0")
             self.assertEqual(c.ioskywalk_version, "1.2.1")
@@ -695,6 +695,70 @@ class EfiBuilderRegressionTests(unittest.TestCase):
             self.assertTrue(block_map["com.apple.iokit.IOSkywalkFamily"]["Enabled"])
             self.assertTrue((c.kexts_path / "LegacyWiFiCompat-v1.0.0.zip").is_file())
             self.assertTrue((c.kexts_path / "AppleKeyStore-Tahoe-v1.3.0.zip").is_file())
+
+    def test_security_enables_coretrust_and_patchcraft_anchor_in_order(self):
+        import zipfile
+        from opencore_legacy_patcher.efi_builder import security
+
+        with tempfile.TemporaryDirectory() as tmp:
+            c, config = _setup_temp_build_tree(tmp)
+            c.custom_model = "MacPro6,1"
+            c.sip_status = False
+            c.secure_status = False
+            c.disable_cs_lv = False
+            c.disable_amfi = False
+            c.computer = types.SimpleNamespace(
+                wifi=None,
+                internal_keyboard_type="",
+                trackpad_type="",
+                pcie_webcam=False,
+            )
+
+            security.BuildSecurity("MacPro6,1", c, config)
+
+            bundle_order = [k["BundlePath"] for k in config["Kernel"]["Add"]]
+            kext_map = {k["BundlePath"]: k for k in config["Kernel"]["Add"]}
+            self.assertTrue(kext_map["CoreTrustAnchor.kext"]["Enabled"])
+            self.assertTrue(kext_map["PatchCraftAnchor.kext"]["Enabled"])
+            self.assertTrue(kext_map["AMFIPass.kext"]["Enabled"])
+            self.assertLess(bundle_order.index("Lilu.kext"), bundle_order.index("CoreTrustAnchor.kext"))
+            self.assertLess(bundle_order.index("CoreTrustAnchor.kext"), bundle_order.index("PatchCraftAnchor.kext"))
+            self.assertLess(bundle_order.index("PatchCraftAnchor.kext"), bundle_order.index("AMFIPass.kext"))
+            self.assertEqual(kext_map["PatchCraftAnchor.kext"]["ExecutablePath"], "")
+
+            ct_zip = c.kexts_path / f"CoreTrustAnchor-v{c.coretrust_anchor_version}-RELEASE.zip"
+            pc_zip = c.kexts_path / f"PatchCraftAnchor-v{c.patchcraft_anchor_version}.zip"
+            self.assertTrue(ct_zip.is_file())
+            self.assertTrue(pc_zip.is_file())
+            with zipfile.ZipFile(ct_zip) as zf:
+                names = zf.namelist()
+                self.assertTrue(all(n.startswith("CoreTrustAnchor.kext/") for n in names), names)
+            with zipfile.ZipFile(pc_zip) as zf:
+                names = zf.namelist()
+                self.assertTrue(all(n.startswith("PatchCraftAnchor.kext/") for n in names), names)
+
+            boot_args = config["NVRAM"]["Add"]["7C436110-AB2A-4BBB-A880-FE41995C9F82"]["boot-args"].split()
+            self.assertNotIn("amfi=0x80", boot_args)
+
+    def test_check_coretrust_anchor_loaded_parses_ioreg_xml(self):
+        from opencore_legacy_patcher.support import utilities
+
+        xml_payload = plistlib.dumps([
+            {
+                "CFBundleIdentifier": "org.legacymackexts.CoreTrustAnchor",
+                "LoadedAnchors": ["dev.patchcraft.root-ca"],
+                "CoreTrustHooked": True,
+            }
+        ])
+        fake_ok = types.SimpleNamespace(returncode=0, stdout=xml_payload)
+        fake_empty = types.SimpleNamespace(returncode=0, stdout=plistlib.dumps([]))
+
+        with mock.patch("opencore_legacy_patcher.support.utilities.subprocess.run", return_value=fake_ok):
+            self.assertTrue(utilities.check_coretrust_anchor_loaded("dev.patchcraft.root-ca"))
+            self.assertFalse(utilities.check_coretrust_anchor_loaded("dev.other.root-ca"))
+
+        with mock.patch("opencore_legacy_patcher.support.utilities.subprocess.run", return_value=fake_empty):
+            self.assertFalse(utilities.check_coretrust_anchor_loaded("dev.patchcraft.root-ca"))
 
 
 if __name__ == "__main__":

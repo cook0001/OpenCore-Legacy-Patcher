@@ -88,6 +88,16 @@ class BuildSecurity:
             logging.info("- Disabling SecureBootModel")
             self.config["Misc"]["Security"]["SecureBootModel"] = "Disabled"
 
+        if (
+            smbios_data.smbios_dictionary[self.model]["Max OS Supported"] < os_data.os_data.tahoe
+            or self.constants.sip_status is False
+            or bool(self.constants.custom_sip_value)
+        ):
+            logging.info("- Enabling CoreTrustAnchor and PatchCraftAnchor")
+            build_support = support.BuildSupport(self.model, self.constants, self.config)
+            build_support.enable_kext("CoreTrustAnchor.kext", self.constants.coretrust_anchor_version, self.constants.coretrust_anchor_path)
+            build_support.enable_kext("PatchCraftAnchor.kext", self.constants.patchcraft_anchor_version, self.constants.patchcraft_anchor_path)
+
         if smbios_data.smbios_dictionary[self.model]["Max OS Supported"] < os_data.os_data.sonoma:
             logging.info("- Enabling AMFIPass")
             support.BuildSupport(self.model, self.constants, self.config).enable_kext("AMFIPass.kext", self.constants.amfipass_version, self.constants.amfipass_path)

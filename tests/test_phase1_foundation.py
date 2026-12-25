@@ -98,8 +98,12 @@ class RepoConstantsAndUpdatesTests(unittest.TestCase):
         self.assertIn("AutoPkg-Assets-OCPBP.pkg.zip", c.installer_pkg_url_ocpbp_nightly)
         self.assertEqual(
             c.url_patcher_support_pkg,
-            "https://github.com/dortania/PatcherSupportPkg/releases/download/",
+            "https://github.com/cook0001/PatcherSupportPkg/releases/download/",
         )
+        self.assertEqual(c.patcher_support_pkg_version, "0.0.1")
+        self.assertTrue(c.uses_patchcraft_support_pkg)
+        self.assertTrue(c.coretrust_anchor_path.is_file())
+        self.assertTrue(c.patchcraft_anchor_path.is_file())
 
     def test_updates_selects_variant_specific_package_asset(self) -> None:
         release_payload = {

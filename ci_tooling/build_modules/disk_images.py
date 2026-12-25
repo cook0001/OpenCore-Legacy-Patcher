@@ -123,7 +123,9 @@ class GenerateDiskImages:
         Download required dependencies
         """
 
-        patcher_support_pkg_version = constants.Constants().patcher_support_pkg_version
+        global_constants = constants.Constants()
+        patcher_support_pkg_version = global_constants.patcher_support_pkg_version
+        url_patcher_support_pkg = global_constants.url_patcher_support_pkg
         required_resources = [
             "Universal-Binaries.dmg"
         ]
@@ -151,7 +153,7 @@ class GenerateDiskImages:
             subprocess_wrapper.run_and_verify(
                 [
                     "/usr/bin/curl", "-LO",
-                    f"https://github.com/dortania/PatcherSupportPkg/releases/download/{patcher_support_pkg_version}/{resource}"
+                    f"{url_patcher_support_pkg}{patcher_support_pkg_version}/{resource}"
                 ],
                 stdout=subprocess.PIPE, stderr=subprocess.PIPE
             )
