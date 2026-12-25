@@ -172,16 +172,18 @@ class OpenCoreLegacyPatcher:
 
         # Generate commit info
         self.constants.commit_info = commit_info.ParseCommitInfo(self.constants.launcher_binary).generate_commit_info()
-        if self.constants.commit_info[0] not in ["Running from source", "Built from source"]:
-            ref = self.constants.commit_info[0]
+        ref = (self.constants.commit_info[0] or "").strip() if self.constants.commit_info and isinstance(self.constants.commit_info[0], str) else ""
+        if ref and ref not in ["Running from source", "Built from source"]:
             if ref.startswith("refs/tags/"):
-                tag = ref.removeprefix("refs/tags/")
-                self.constants.installer_pkg_url = f"{self.constants.repo_link}/releases/download/{tag}/AutoPkg-Assets.pkg"
-                self.constants.installer_pkg_url_ocpbp = f"{self.constants.repo_link}/releases/download/{tag}/AutoPkg-Assets-OCPBP.pkg"
+                tag = ref.removeprefix("refs/tags/").strip()
+                if tag:
+                    self.constants.installer_pkg_url = f"{self.constants.repo_link}/releases/download/{tag}/AutoPkg-Assets.pkg"
+                    self.constants.installer_pkg_url_ocpbp = f"{self.constants.repo_link}/releases/download/{tag}/AutoPkg-Assets-OCPBP.pkg"
             elif ref.startswith("refs/heads/"):
-                branch = ref.removeprefix("refs/heads/")
-                self.constants.installer_pkg_url_nightly = self.constants.installer_pkg_url_nightly.replace("/main/", f"/{branch}/")
-                self.constants.installer_pkg_url_ocpbp_nightly = self.constants.installer_pkg_url_ocpbp_nightly.replace("/main/", f"/{branch}/")
+                branch = ref.removeprefix("refs/heads/").strip()
+                if branch:
+                    self.constants.installer_pkg_url_nightly = self.constants.installer_pkg_url_nightly.replace("/main/", f"/{branch}/")
+                    self.constants.installer_pkg_url_ocpbp_nightly = self.constants.installer_pkg_url_ocpbp_nightly.replace("/main/", f"/{branch}/")
 
         # Generate defaults
         defaults.GenerateDefaults(self.computer.real_model, True, self.constants)

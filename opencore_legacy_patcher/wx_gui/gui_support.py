@@ -20,6 +20,7 @@ from . import gui_about, gui_strings
 from .. import constants
 
 from ..detections import device_probe
+from ..support import updates
 
 from ..datasets import (
     model_array,
@@ -219,7 +220,7 @@ class CheckProperties:
             return False
 
         # If we are a release build, we are not Solarium for now
-        if self.constants.commit_info[0].startswith('refs/tags'):
+        if updates.is_tagged_release(self.constants.commit_info):
             return False
 
         return True
@@ -426,6 +427,10 @@ class PageHeader(wx.Panel):
 
     def __init__(self, parent: wx.Window, title: str, subtitle: str = "", back_label: str = gui_strings.NAV["back"], on_back=None) -> None:
         super().__init__(parent)
+        self._raw_title = title
+        self._raw_subtitle = subtitle
+        self._last_wrap_width = -1
+
         outer = wx.BoxSizer(wx.VERTICAL)
         row = wx.BoxSizer(wx.HORIZONTAL)
 
@@ -439,24 +444,81 @@ class PageHeader(wx.Panel):
         text_col = wx.BoxSizer(wx.VERTICAL)
         self.title_label = wx.StaticText(self, label=title)
         self.title_label.SetFont(font_factory(18, wx.FONTWEIGHT_BOLD))
-        text_col.Add(self.title_label, 0)
+        text_col.Add(self.title_label, 0, wx.EXPAND)
 
         self.subtitle_label = None
         if subtitle:
             self.subtitle_label = wx.StaticText(self, label=subtitle)
             self.subtitle_label.SetFont(font_factory(12, wx.FONTWEIGHT_NORMAL))
             self.subtitle_label.SetForegroundColour(wx.Colour(128, 128, 128))
-            text_col.Add(self.subtitle_label, 0, wx.TOP, 2)
+            text_col.Add(self.subtitle_label, 0, wx.EXPAND | wx.TOP, 2)
 
         row.Add(text_col, 1, wx.ALIGN_CENTER_VERTICAL)
         outer.Add(row, 0, wx.EXPAND | wx.LEFT | wx.RIGHT | wx.TOP, 16)
         outer.AddSpacer(10)
         outer.Add(wx.StaticLine(self), 0, wx.EXPAND | wx.LEFT | wx.RIGHT, 16)
         self.SetSizer(outer)
+        self.Bind(wx.EVT_SIZE, self._on_resize)
+
+    def _compute_text_wrap_width(self) -> int:
+        try:
+            client_size = self.GetClientSize()
+            total_w = client_size.GetWidth() if hasattr(client_size, "GetWidth") else int(client_size[0])
+        except Exception:
+            return 0
+        if not isinstance(total_w, int) or total_w <= 0:
+            return 0
+        reserved = 32  # left + right outer margins (16px each)
+        if self.back_button is not None:
+            try:
+                back_size = self.back_button.GetBestSize()
+                back_w = back_size.GetWidth() if hasattr(back_size, "GetWidth") else int(back_size[0])
+                if isinstance(back_w, int) and back_w > 0:
+                    reserved += back_w + 12
+            except Exception:
+                pass
+        return max(160, total_w - reserved)
+
+    def _rewrap_labels(self, force: bool = False) -> None:
+        avail_w = self._compute_text_wrap_width()
+        if avail_w <= 0 or (not force and avail_w == self._last_wrap_width):
+            return
+        self._last_wrap_width = avail_w
+
+        prev_height = None
+        try:
+            best = self.GetBestSize()
+            prev_height = best.GetHeight() if hasattr(best, "GetHeight") else int(best[1])
+        except Exception:
+            pass
+
+        self.title_label.SetLabel(self._raw_title)
+        self.title_label.Wrap(avail_w)
+        if self.subtitle_label is not None:
+            self.subtitle_label.SetLabel(self._raw_subtitle)
+            self.subtitle_label.Wrap(avail_w)
+        self.InvalidateBestSize()
+        self.Layout()
+
+        parent = self.GetParent()
+        if parent is not None:
+            try:
+                new_best = self.GetBestSize()
+                new_height = new_best.GetHeight() if hasattr(new_best, "GetHeight") else int(new_best[1])
+                if prev_height is None or new_height != prev_height:
+                    parent.Layout()
+            except Exception:
+                pass
+
+    def _on_resize(self, event: wx.SizeEvent) -> None:
+        event.Skip()
+        self._rewrap_labels()
 
     def set_subtitle(self, subtitle: str) -> None:
+        self._raw_subtitle = subtitle
         if self.subtitle_label is not None:
             self.subtitle_label.SetLabel(subtitle)
+            self._rewrap_labels(force=True)
 
     def set_back_enabled(self, enabled: bool) -> None:
         if self.back_button is not None:

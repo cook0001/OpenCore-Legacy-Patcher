@@ -6,7 +6,6 @@ import wx
 import wx.html2
 import sys
 import logging
-import markdown2
 import threading
 import webbrowser
 
@@ -48,8 +47,7 @@ class HomePanel(wx.Panel):
         title.SetFont(gui_support.font_factory(22, wx.FONTWEIGHT_BOLD))
         outer.Add(title, 0, wx.ALIGN_CENTER_HORIZONTAL)
 
-        nightly = " (Nightly)" if not (self.constants.commit_info[0] or "").startswith("refs/tags") else ""
-        ver = wx.StaticText(self, label=f"Version {self.constants.patcher_version}{nightly}")
+        ver = wx.StaticText(self, label=f"Version {updates.format_current_version(self.constants)}")
         ver.SetFont(gui_support.font_factory(12, wx.FONTWEIGHT_NORMAL))
         ver.SetForegroundColour(wx.Colour(128, 128, 128))
         outer.Add(ver, 0, wx.ALIGN_CENTER_HORIZONTAL | wx.TOP, 2)
@@ -126,7 +124,8 @@ class HomePanel(wx.Panel):
         outer.Add(grid, 0, wx.ALIGN_CENTER_HORIZONTAL | wx.ALL, 12)
         outer.AddStretchSpacer(1)
 
-        self.update_button = wx.Button(self, label="", size=(220, 26))
+        self.update_button = wx.Button(self, label="", size=(-1, 26))
+        self.update_button.SetMinSize((220, 26))
         self.update_button.SetFont(gui_support.font_factory(12, wx.FONTWEIGHT_NORMAL))
         self.update_button.Bind(wx.EVT_BUTTON, lambda evt: self.app.open_available_update())
         self.update_button.Hide()
@@ -186,6 +185,15 @@ class HomePanel(wx.Panel):
             return
         if info:
             self.update_button.SetLabel(gui_strings.MAIN_MENU["update_badge"].format(version=info["Version"]))
+            self.update_button.SetMinSize((-1, 26))
+            self.update_button.InvalidateBestSize()
+            try:
+                best = self.update_button.GetBestSize()
+                best_w = best.GetWidth() if hasattr(best, "GetWidth") else int(best[0])
+                if isinstance(best_w, int) and best_w > 0:
+                    self.update_button.SetMinSize((max(220, best_w + 18), 26))
+            except Exception:
+                self.update_button.SetMinSize((220, 26))
             self.update_button.Show()
         else:
             self.update_button.Hide()
@@ -439,7 +447,7 @@ class MainFrame(wx.Frame):
         logo.SaveFile(logo_stream, wx.BITMAP_TYPE_PNG)
         page = html_path.read_text(encoding="utf-8")
         page = page.replace("{{LOGO}}", b64encode(logo_stream.getvalue()).decode("ascii"))
-        page = page.replace("{{VERSION}}", escape(self.constants.patcher_version))
+        page = page.replace("{{VERSION}}", escape(self._current_version_display()))
         page = page.replace("{{MODE}}", "welcome" if first_launch else "credits")
 
         def _dismiss_welcome():
@@ -470,22 +478,11 @@ class MainFrame(wx.Frame):
         )
 
     def _current_version_display(self) -> str:
-        branch_ref = (self.constants.commit_info[0] or "").strip() if self.constants.commit_info else ""
-        if branch_ref.startswith("refs/tags/"):
-            tag = branch_ref.removeprefix("refs/tags/").strip()
-            if tag:
-                return tag
-        nightly = " (Nightly)" if not branch_ref.startswith("refs/tags") else ""
-        return f"{self.constants.patcher_version}{nightly}"
+        return updates.format_current_version(self.constants)
 
     def _build_changelog_panel(self, oclp_url: str, oclp_version, oclp_github_url: str, oclp_changelog: str = None) -> WebContentPanel:
         changelog = oclp_changelog or gui_strings.MAIN_MENU["changelog_unavailable"]
-
-        html_markdown = markdown2.markdown(changelog, extras=["tables"]).replace("<a href=", "<a target='_blank' href=")
-        html_code = (
-            f"<html><head><style>{css_data.updater_css}</style></head>"
-            f"<body class='markdown-body'>{html_markdown}</body></html>"
-        )
+        html_code = updates.render_changelog_html(changelog, css_data.updater_css)
         subtitle = gui_strings.MAIN_MENU["update_available_desc"].format(
             new_version=oclp_version,
             current_version=self._current_version_display(),
@@ -544,7 +541,7 @@ class MainFrame(wx.Frame):
             self.constants.has_checked_updates = True
             pop = wx.MessageDialog(
                 self,
-                gui_strings.MAIN_MENU["post_update_msg"].format(version=self.constants.patcher_version),
+                gui_strings.MAIN_MENU["post_update_msg"].format(version=self._current_version_display()),
                 gui_strings.MAIN_MENU["post_update_title"],
                 style=wx.YES_NO | wx.YES_DEFAULT | wx.ICON_INFORMATION,
             )

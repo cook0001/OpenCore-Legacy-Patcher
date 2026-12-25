@@ -74,11 +74,14 @@ class Analytics:
             return
         if not log_file.exists():
             return
-        if self.constants.commit_info[0].startswith("refs/tags"):
+        commit_ref = (self.constants.commit_info[0] or "").strip() if self.constants.commit_info and isinstance(self.constants.commit_info[0], str) else ""
+        if commit_ref.startswith("refs/tags"):
             # Avoid being overloaded with crash reports
             return
 
-        commit_info = self.constants.commit_info[0].split("/")[-1] + "_" + self.constants.commit_info[1].split("T")[0] + "_" + self.constants.commit_info[2].split("/")[-1]
+        commit_date = (self.constants.commit_info[1] or "") if self.constants.commit_info and len(self.constants.commit_info) > 1 else ""
+        commit_url = (self.constants.commit_info[2] or "") if self.constants.commit_info and len(self.constants.commit_info) > 2 else ""
+        commit_info = commit_ref.split("/")[-1] + "_" + commit_date.split("T")[0] + "_" + commit_url.split("/")[-1]
 
         crash_data= {
             "KEY":                 SITE_KEY,

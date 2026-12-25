@@ -31,6 +31,11 @@ _PATCHCRAFT_TAG_RE = re.compile(
 _LEADING_VERSION_RE = re.compile(r"^v?(?P<base>\d+(?:\.\d+)*)")
 _COMMIT_URL_SHA_RE = re.compile(r"/commit/([0-9a-f]{7,40})(?:$|[/?#])", re.IGNORECASE)
 _HEX_SHA_RE = re.compile(r"^[0-9a-f]{7,40}$", re.IGNORECASE)
+_HTML_TOKEN_RE = re.compile(r"(<[^>]+>)")
+_SKIP_LINKIFY_TAG_RE = re.compile(r"^<\s*(/)?\s*(a|code|pre|script|style)(?=[\s/>])", re.IGNORECASE)
+_OPEN_ANCHOR_RE = re.compile(r"^<a(?=\s|>)", re.IGNORECASE)
+_BARE_URL_RE = re.compile(r"(https?://[^\s<>\"']+)")
+_HTML_ENTITY_END_RE = re.compile(r"&(?:[a-zA-Z]+|#\d+|#x[0-9a-fA-F]+);$")
 
 
 def _is_pr_branch(branch_ref: Optional[str]) -> bool:
@@ -123,6 +128,95 @@ def _display_version(raw_tag: str) -> Union[version.Version, str]:
 def _is_fork_or_prerelease_tag(raw_tag: str) -> bool:
     lower = raw_tag.strip().lower()
     return "-patchcraft." in lower or "-rc." in lower or "-test" in lower
+
+
+def is_tagged_release(commit_info: Optional[tuple]) -> bool:
+    if not commit_info:
+        return False
+    branch_ref = (commit_info[0] or "").strip() if isinstance(commit_info[0], str) else ""
+    if branch_ref.startswith("refs/tags/"):
+        return bool(branch_ref.removeprefix("refs/tags/").strip())
+    if branch_ref and _is_fork_or_prerelease_tag(branch_ref):
+        return parse_release_version(branch_ref, allow_test_tag=True) is not None
+    return False
+
+
+def format_current_version(global_constants: constants.Constants) -> str:
+    commit_info = getattr(global_constants, "commit_info", None)
+    branch_ref = (commit_info[0] or "").strip() if commit_info and isinstance(commit_info[0], str) else ""
+    if branch_ref.startswith("refs/tags/"):
+        tag = branch_ref.removeprefix("refs/tags/").strip()
+        if tag:
+            return tag
+    elif branch_ref and _is_fork_or_prerelease_tag(branch_ref):
+        if parse_release_version(branch_ref, allow_test_tag=True) is not None:
+            return branch_ref
+    return f"{global_constants.patcher_version} (Nightly)"
+
+
+def _linkify_text_urls(text: str) -> str:
+    def _replace(match: re.Match) -> str:
+        raw = match.group(1)
+        url = raw
+        while url:
+            if url[-1] in ".,:!?" or (url[-1] == ";" and not _HTML_ENTITY_END_RE.search(url)):
+                url = url[:-1]
+                continue
+            if url[-1] == ")" and url.count(")") > url.count("("):
+                url = url[:-1]
+                continue
+            if url[-1] == "]" and url.count("]") > url.count("["):
+                url = url[:-1]
+                continue
+            break
+        if not url or url in ("http://", "https://"):
+            return raw
+        trailing = raw[len(url):]
+        return f'<a target="_blank" rel="noopener noreferrer" href="{url}">{url}</a>{trailing}'
+
+    return _BARE_URL_RE.sub(_replace, text)
+
+
+def render_changelog_html(changelog: str, css: str = "") -> str:
+    """
+    Render GitHub release markdown to HTML for update WebViews, auto-linking
+    bare URLs in plain text without touching existing anchors or code blocks.
+    """
+    import markdown2
+
+    rendered = markdown2.markdown(
+        changelog,
+        extras=["tables", "fenced-code-blocks", "strike"],
+    )
+    tokens = _HTML_TOKEN_RE.split(rendered)
+    skip_depth = 0
+    out: list[str] = []
+    for token in tokens:
+        if not token:
+            continue
+        if token.startswith("<"):
+            tag_match = _SKIP_LINKIFY_TAG_RE.match(token)
+            if tag_match:
+                is_closing = bool(tag_match.group(1))
+                is_self_closing = token.rstrip().endswith("/>")
+                if is_closing:
+                    skip_depth = max(0, skip_depth - 1)
+                elif not is_self_closing:
+                    skip_depth += 1
+            if _OPEN_ANCHOR_RE.match(token) and not re.search(r"\btarget\s*=", token, re.IGNORECASE):
+                token = _OPEN_ANCHOR_RE.sub('<a target="_blank" rel="noopener noreferrer"', token, count=1)
+            out.append(token)
+        else:
+            out.append(_linkify_text_urls(token) if skip_depth == 0 else token)
+
+    html_body = "".join(out)
+    return (
+        "<html><head>"
+        "<meta charset='utf-8'>"
+        "<meta name='color-scheme' content='light dark'>"
+        f"<style>{css}</style>"
+        f"</head><body class='markdown-body'>{html_body}</body></html>"
+    )
 
 
 class CheckBinaryUpdates:
@@ -436,6 +530,11 @@ class CheckBinaryUpdates:
             return self.latest_details
 
         if isinstance(self.local_version, str) and _is_fork_or_prerelease_tag(self.local_version):
+            if data_set.get("prerelease") is True:
+                remote_key = parse_release_version(raw_tag, allow_test_tag=False)
+                local_key = parse_release_version(self.local_version, allow_test_tag=True)
+                if remote_key is not None and local_key is not None and local_key >= remote_key:
+                    return None
             return self._check_releases_list(preferred_names)
 
         return None

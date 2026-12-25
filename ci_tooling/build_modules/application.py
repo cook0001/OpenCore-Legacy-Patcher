@@ -157,7 +157,7 @@ class GenerateApplication:
 
         _git_branch = self._git_branch or "Built from source"
         _git_commit = self._git_commit_url or ""
-        _git_commit_date = self._git_commit_date or time.strftime("%Y-%m-%d %H:%M:%S", time.localtime())
+        _git_commit_date = self._git_commit_date or time.strftime("%Y-%m-%d %H:%M:%S %z", time.localtime())
 
         print("Embedding git and variant metadata")
         with _file.open("rb") as handle:

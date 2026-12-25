@@ -39,10 +39,38 @@ def resolve_git_branch(
         return branch
 
     if branch in (None, "", "main", "refs/heads/main"):
+        cwd = repo_root or Path(__file__).resolve().parent
         try:
+            tags_proc = subprocess.run(
+                ["git", "tag", "--points-at", "HEAD"],
+                cwd=cwd,
+                stdout=subprocess.PIPE,
+                stderr=subprocess.DEVNULL,
+                text=True,
+                check=False,
+            )
+            exact_tags = [line.strip() for line in tags_proc.stdout.splitlines() if line.strip()] if tags_proc.returncode == 0 else []
+            if exact_tags:
+                from opencore_legacy_patcher.support import updates as _updates
+
+                release_candidates = [
+                    (key, tag)
+                    for tag in exact_tags
+                    if not _updates.is_test_release_tag(tag)
+                    and (key := _updates.parse_release_version(tag, allow_test_tag=False)) is not None
+                ]
+                if release_candidates:
+                    best_tag = max(release_candidates, key=lambda item: item[0])[1]
+                    return f"refs/tags/{best_tag}"
+
+                non_test_tags = [tag for tag in exact_tags if not _updates.is_test_release_tag(tag)]
+                if non_test_tags:
+                    return f"refs/tags/{non_test_tags[0]}"
+                return f"refs/tags/{exact_tags[0]}"
+
             proc = subprocess.run(
                 ["git", "describe", "--exact-match", "--tags", "HEAD"],
-                cwd=repo_root or Path(__file__).resolve().parent,
+                cwd=cwd,
                 stdout=subprocess.PIPE,
                 stderr=subprocess.DEVNULL,
                 text=True,

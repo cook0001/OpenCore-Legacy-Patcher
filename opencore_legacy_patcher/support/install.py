@@ -10,7 +10,7 @@ import re
 from pathlib import Path
 from typing import Callable, Optional
 
-from . import utilities, subprocess_wrapper
+from . import utilities, subprocess_wrapper, updates
 
 from .. import constants
 
@@ -211,12 +211,12 @@ class disk_installation:
 
             if (mount_path / Path("System/Library/CoreServices")).exists():
                 logging.info("Adding boot picker label")
-                commit_branch = (self.constants.commit_info[0] or "") if self.constants.commit_info else ""
+                is_tagged = updates.is_tagged_release(self.constants.commit_info)
                 subprocess.run(
                     [
                         self.constants.disklabel_path,
                         "-e",
-                        f"OCLP {self.constants.patcher_version}{' Nightly' if not commit_branch.startswith('refs/tags') else ''} ({'SSD' if ssd_type else 'USB' if disk_type == 'USB' else 'SD Card' if self._determine_sd_card(sd_type) else 'HDD'})",
+                        f"OCLP {self.constants.patcher_version}{' Nightly' if not is_tagged else ''} ({'SSD' if ssd_type else 'USB' if disk_type == 'USB' else 'SD Card' if self._determine_sd_card(sd_type) else 'HDD'})",
                         mount_path / Path("System/Library/CoreServices/.disk_label"),
                         mount_path / Path("System/Library/CoreServices/.disk_label_2x"),
                     ],
