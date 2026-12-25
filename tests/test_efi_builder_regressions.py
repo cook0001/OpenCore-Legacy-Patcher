@@ -662,7 +662,7 @@ class EfiBuilderRegressionTests(unittest.TestCase):
                 pcie_webcam=False,
             )
 
-            self.assertEqual(c.patcher_support_pkg_version, "0.0.1")
+            self.assertEqual(c.patcher_support_pkg_version, "0.0.2")
             self.assertEqual(c.t1_key_store_tahoe_version, "1.3.0")
             self.assertEqual(c.legacy_wifi_compat_version, "1.0.0")
             self.assertEqual(c.ioskywalk_version, "1.2.1")
