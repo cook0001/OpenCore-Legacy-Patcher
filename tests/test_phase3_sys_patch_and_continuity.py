@@ -1177,6 +1177,7 @@ class BroadwellGraphicsCacheAndSigningTests(unittest.TestCase):
             mock.patch.object(sys_patch.PatchSysVolume, "_delete_nonmetal_defaults"),
             mock.patch.object(sys_patch.PatchSysVolume, "_merge_kdk_with_root"),
             mock.patch("opencore_legacy_patcher.sys_patch.sys_patch.Path.exists", return_value=True),
+            mock.patch("opencore_legacy_patcher.sys_patch.sys_patch.sys_patch_helpers.SysPatchHelpers.angle_metal_compat_link_drivers"),
             mock.patch("opencore_legacy_patcher.sys_patch.sys_patch.sys_patch_helpers.SysPatchHelpers.bdw_igc_patch") as bdw_mock,
         ):
             psv = sys_patch.PatchSysVolume(
@@ -1327,6 +1328,7 @@ class IntelIgilMaxWorkGroupSizePatchTests(unittest.TestCase):
                 mock.patch.object(sys_patch.PatchSysVolume, "_merge_kdk_with_root"),
                 mock.patch("opencore_legacy_patcher.sys_patch.sys_patch.Path.exists", return_value=True),
                 mock.patch("opencore_legacy_patcher.sys_patch.sys_patch.sys_patch_helpers.SysPatchHelpers.bdw_igc_patch"),
+                mock.patch("opencore_legacy_patcher.sys_patch.sys_patch.sys_patch_helpers.SysPatchHelpers.angle_metal_compat_link_drivers"),
                 mock.patch(
                     "opencore_legacy_patcher.sys_patch.sys_patch.sys_patch_helpers.SysPatchHelpers.intel_igil_max_work_group_size_patch"
                 ) as igil_mock,
@@ -1341,6 +1343,270 @@ class IntelIgilMaxWorkGroupSizePatchTests(unittest.TestCase):
                 )
                 psv._preflight_checks(patchset, "/tmp/src")
                 self.assertEqual(igil_mock.call_args_list, expected_calls)
+
+
+class AngleMetalCompatPatchTests(unittest.TestCase):
+    @staticmethod
+    def _write_synthetic_driver_bundle(
+        bundle_dir: Path,
+        exec_name: str,
+        *,
+        first_sect_off: int = 0x1000,
+        extra_dylib_cmd: int = 0,
+        extra_dylib_path: str = "",
+        include_real_binary: bool = False,
+        cd_flags: int | None = None,
+    ) -> Path:
+        import struct
+
+        def make_macho() -> bytes:
+            text_filesize = 0x4000
+            cs_dataoff = text_filesize
+            cs_datasize = 0x1000
+            sect = struct.pack(
+                "<16s16sQQIIIIIIII",
+                b"__text".ljust(16, b"\x00"),
+                b"__TEXT".ljust(16, b"\x00"),
+                first_sect_off, 0x100, first_sect_off, 4, 0, 0, 0, 0, 0, 0,
+            )
+            seg = struct.pack(
+                "<II16sQQQQIIII",
+                0x19, 72 + len(sect), b"__TEXT".ljust(16, b"\x00"),
+                0, text_filesize, 0, text_filesize, 5, 5, 1, 0,
+            ) + sect
+            cs_cmd = struct.pack("<IIII", 0x1D, 16, cs_dataoff, cs_datasize)
+            cmds = bytearray(seg + cs_cmd)
+            ncmds = 2
+            if extra_dylib_path:
+                raw = extra_dylib_path.encode("utf-8") + b"\x00"
+                csz = (24 + len(raw) + 7) & ~7
+                dc = bytearray(csz)
+                struct.pack_into("<IIIIII", dc, 0, extra_dylib_cmd, csz, 24, 2, 0x100, 0x100)
+                dc[24:24 + len(raw)] = raw
+                cmds.extend(dc)
+                ncmds += 1
+            header = struct.pack("<IIIIIIII", 0xFEEDFACF, 0x01000007, 3, 8, ncmds, len(cmds), 0, 0)
+            blob = bytearray(cs_dataoff + cs_datasize)
+            blob[0:len(header)] = header
+            blob[len(header):len(header) + len(cmds)] = cmds
+            blob[first_sect_off:first_sect_off + 0x100] = b"\x90" * 0x100
+            if cd_flags is not None:
+                ident = exec_name.encode("utf-8") + b"\x00"
+                cd_len = 40 + len(ident)
+                cd = bytearray(cd_len)
+                struct.pack_into(">IIII", cd, 0, 0xFADE0C02, cd_len, 0x20400, cd_flags)
+                cd[37] = 2  # SHA-256
+                cd[40:] = ident
+                sb = struct.pack(">IIIII", 0xFADE0CC0, 20 + len(cd), 1, 0, 20) + cd
+                blob[cs_dataoff:cs_dataoff + len(sb)] = sb
+            return bytes(blob)
+
+        (bundle_dir / "Contents/MacOS").mkdir(parents=True, exist_ok=True)
+        (bundle_dir / "Contents/_CodeSignature").mkdir(parents=True, exist_ok=True)
+        (bundle_dir / "Contents/Info.plist").write_bytes(b"<plist/>")
+        (bundle_dir / "Contents/_CodeSignature/CodeResources").write_bytes(b"<plist/>")
+        primary = bundle_dir / "Contents/MacOS" / exec_name
+        primary.write_bytes(make_macho())
+        if include_real_binary:
+            (bundle_dir / "Contents/MacOS" / f"{exec_name}_real").write_bytes(make_macho())
+        return primary
+
+    def test_angle_metal_compat_link_drivers_links_idempotently_and_resigns(self):
+        import struct
+
+        with tempfile.TemporaryDirectory() as tmp:
+            src_root = Path(tmp) / "Universal-Binaries"
+            helpers = sys_patch_helpers.SysPatchHelpers(_make_constants_for_host())
+            bundle_dir = src_root / "12.7.6-31001-24/System/Library/Extensions/AppleIntelBDWGraphicsMTLDriver.bundle"
+            primary = self._write_synthetic_driver_bundle(
+                bundle_dir,
+                "AppleIntelBDWGraphicsMTLDriver",
+                include_real_binary=True,
+            )
+            real_bin = bundle_dir / "Contents/MacOS/AppleIntelBDWGraphicsMTLDriver_real"
+            orig_real = real_bin.read_bytes()
+
+            linked = helpers.angle_metal_compat_link_drivers(
+                src_root,
+                {"AppleIntelBDWGraphicsMTLDriver.bundle": "12.7.6-31001-24"},
+            )
+            self.assertEqual(linked, [primary])
+            # Nested _real binary stays untouched so bundle CodeResources seal remains valid
+            self.assertEqual(real_bin.read_bytes(), orig_real)
+
+            patched_primary = primary.read_bytes()
+            self.assertIn(helpers.ANGLE_METAL_COMPAT_INSTALL_PATH.encode("utf-8"), patched_primary)
+            _, _, _, _, ncmds, _, _, _ = struct.unpack_from("<IIIIIIII", patched_primary, 0)
+            self.assertEqual(ncmds, 3)
+
+            # Verify embedded CS_ADHOC CodeDirectory with 3 special slots and preserved identifier
+            cs_off = 0x4000
+            cd_off = cs_off + struct.unpack_from(">I", patched_primary, cs_off + 16)[0]
+            cd_vals = struct.unpack_from(">9I4B4I4Q", patched_primary, cd_off)
+            self.assertEqual(cd_vals[0], 0xFADE0C02)
+            self.assertEqual(cd_vals[3], 0x2)
+            self.assertEqual(cd_vals[6], 3)  # nSpecialSlots for bundle
+            ident_start = cd_off + cd_vals[5]
+            self.assertTrue(
+                patched_primary[ident_start:].startswith(b"com.apple.driver.AppleIntelBDWGraphicsMTLDriver\x00")
+            )
+
+            # Second pass is a byte-for-byte no-op
+            second = helpers.angle_metal_compat_link_drivers(
+                src_root,
+                {"AppleIntelBDWGraphicsMTLDriver.bundle": "12.7.6-31001-24"},
+            )
+            self.assertEqual(second, [])
+            self.assertEqual(primary.read_bytes(), patched_primary)
+            self.assertTrue(
+                helpers.angle_metal_compat_has_adhoc_drivers(
+                    src_root,
+                    {"AppleIntelBDWGraphicsMTLDriver.bundle": "12.7.6-31001-24"},
+                )
+            )
+
+            # Pre-linked CA-signed driver (PatchCraft PSP 0.0.3) is untouched and reports non-ad-hoc
+            ca_bundle = src_root / "12.7.6-31001-25/System/Library/Extensions/AppleIntelBDWGraphicsMTLDriver.bundle"
+            ca_primary = self._write_synthetic_driver_bundle(
+                ca_bundle,
+                "AppleIntelBDWGraphicsMTLDriver",
+                extra_dylib_cmd=0x80000018,
+                extra_dylib_path=helpers.ANGLE_METAL_COMPAT_INSTALL_PATH,
+                cd_flags=0x0,
+            )
+            ca_orig = ca_primary.read_bytes()
+            self.assertEqual(
+                helpers.angle_metal_compat_link_drivers(
+                    src_root,
+                    {"AppleIntelBDWGraphicsMTLDriver.bundle": "12.7.6-31001-25"},
+                ),
+                [],
+            )
+            self.assertEqual(ca_primary.read_bytes(), ca_orig)
+            self.assertFalse(
+                helpers.angle_metal_compat_has_adhoc_drivers(
+                    src_root,
+                    {"AppleIntelBDWGraphicsMTLDriver.bundle": "12.7.6-31001-25"},
+                )
+            )
+
+            # Insufficient header slack raises loudly
+            tight_bundle = src_root / "tight/System/Library/Extensions/GeForceMTLDriver.bundle"
+            self._write_synthetic_driver_bundle(tight_bundle, "GeForceMTLDriver", first_sect_off=0xD0)
+            with self.assertRaises(Exception):
+                helpers.angle_metal_compat_link_drivers(src_root, {"GeForceMTLDriver.bundle": "tight"})
+
+            # Conflicting strong LC_LOAD_DYLIB raises loudly
+            conflict_bundle = src_root / "conflict/System/Library/Extensions/GeForceMTLDriver.bundle"
+            self._write_synthetic_driver_bundle(
+                conflict_bundle,
+                "GeForceMTLDriver",
+                extra_dylib_cmd=0xC,
+                extra_dylib_path=helpers.ANGLE_METAL_COMPAT_INSTALL_PATH,
+            )
+            with self.assertRaises(Exception):
+                helpers.angle_metal_compat_link_drivers(src_root, {"GeForceMTLDriver.bundle": "conflict"})
+
+    def test_install_angle_metal_compat_dylib_prefers_staged_ca_signed_and_falls_back_to_adhoc(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            src_root = Path(tmp) / "Universal-Binaries"
+            mount_root = Path(tmp) / "Mount"
+            c = _make_constants_for_host()
+            helpers = sys_patch_helpers.SysPatchHelpers(c)
+
+            staged_dylib = src_root / helpers.ANGLE_METAL_COMPAT_PSP_RELPATH
+            staged_dylib.parent.mkdir(parents=True, exist_ok=True)
+            staged_dylib.write_bytes(
+                AmdGcnTahoeCompatAndAdhocAmfiTests._build_signed_macho("org.anglemetalfixup.libAngleMetalCompat", b"", cd_flags=0x0)
+            )
+
+            with mock.patch("opencore_legacy_patcher.sys_patch.sys_patch_helpers.subprocess_wrapper.run_as_root_and_verify") as run_mock:
+                is_adhoc = helpers.install_angle_metal_compat_dylib(mount_root, source_files_path=src_root)
+                self.assertFalse(is_adhoc)
+                cmds = [call.args[0] for call in run_mock.call_args_list]
+                dest = str(mount_root / "System/Library/PrivateFrameworks/libAngleMetalCompat.dylib")
+                self.assertEqual(cmds[0], ["/usr/bin/ditto", str(staged_dylib), dest])
+                self.assertEqual(cmds[1], ["/bin/chmod", "755", dest])
+                self.assertEqual(cmds[2], ["/usr/sbin/chown", "root:wheel", dest])
+
+            # Without staged PSP dylib (e.g. upstream Dortania PSP), falls back to ad-hoc bundled copy
+            empty_src = Path(tmp) / "Dortania-Universal-Binaries"
+            empty_src.mkdir()
+            with mock.patch("opencore_legacy_patcher.sys_patch.sys_patch_helpers.subprocess_wrapper.run_as_root_and_verify") as run_mock:
+                is_adhoc = helpers.install_angle_metal_compat_dylib(mount_root, source_files_path=empty_src)
+                self.assertTrue(is_adhoc)
+                cmds = [call.args[0] for call in run_mock.call_args_list]
+                dest = str(mount_root / "System/Library/PrivateFrameworks/libAngleMetalCompat.dylib")
+                self.assertEqual(cmds[0], ["/usr/bin/ditto", str(c.angle_metal_compat_dylib_path), dest])
+
+    def test_preflight_and_execute_patchset_wire_angle_metal_compat_for_mac1_drivers_only(self):
+        import copy
+        from opencore_legacy_patcher.sys_patch.patchsets.hardware.graphics import (
+            intel_haswell,
+            nvidia_kepler,
+        )
+
+        host_c = _make_constants_for_host("MacBookPro11,3")
+        host_c.detected_os = os_data.os_data.sequoia.value
+        host_c.detected_os_minor = 8
+        host_c.detected_os_build = "24H326"
+        mac1_patches = {
+            **intel_haswell.IntelHaswell(os_data.os_data.sequoia.value, 8, "24H326", host_c)._model_specific_patches(),
+            **nvidia_kepler.NvidiaKepler(os_data.os_data.sequoia.value, 8, "24H326", host_c)._model_specific_patches(),
+        }
+
+        with (
+            mock.patch("opencore_legacy_patcher.sys_patch.sys_patch.utilities.check_if_root_is_apfs_snapshot", return_value=False),
+            _mock_root_volume_mount(),
+            mock.patch("opencore_legacy_patcher.sys_patch.sys_patch.kernelcache.KernelCacheSupport"),
+            mock.patch.object(sys_patch.PatchSysVolume, "_clean_skylight_plugins"),
+            mock.patch.object(sys_patch.PatchSysVolume, "_delete_nonmetal_enforcement"),
+            mock.patch.object(sys_patch.PatchSysVolume, "_delete_nonmetal_defaults"),
+            mock.patch.object(sys_patch.PatchSysVolume, "_merge_kdk_with_root"),
+            mock.patch("opencore_legacy_patcher.sys_patch.sys_patch.Path.exists", return_value=True),
+            mock.patch("opencore_legacy_patcher.sys_patch.sys_patch.sys_patch_helpers.SysPatchHelpers.intel_igil_max_work_group_size_patch", return_value=False),
+            mock.patch("opencore_legacy_patcher.sys_patch.sys_patch.sys_patch_helpers.SysPatchHelpers.angle_metal_compat_link_drivers", return_value=[]) as link_mock,
+            mock.patch("opencore_legacy_patcher.sys_patch.sys_patch.sys_patch_helpers.SysPatchHelpers.angle_metal_compat_has_adhoc_drivers", return_value=False),
+            mock.patch("opencore_legacy_patcher.sys_patch.sys_patch.sys_patch_helpers.SysPatchHelpers.install_angle_metal_compat_dylib", return_value=False) as install_mock,
+            mock.patch("opencore_legacy_patcher.sys_patch.sys_patch.sys_patch_helpers.SysPatchHelpers.clear_amd_shader_caches"),
+            mock.patch("opencore_legacy_patcher.sys_patch.sys_patch.sys_patch_helpers.SysPatchHelpers.clear_graphics_caches"),
+            mock.patch("opencore_legacy_patcher.sys_patch.sys_patch.sys_patch_helpers.SysPatchHelpers.unlock_window_server_caching"),
+            mock.patch("opencore_legacy_patcher.sys_patch.sys_patch.install_new_file"),
+            mock.patch.object(sys_patch.PatchSysVolume, "_write_patchset"),
+        ):
+            psv = sys_patch.PatchSysVolume(
+                "MacBookPro11,3",
+                host_c,
+                hardware_details={
+                    HardwarePatchsetSettings.KERNEL_DEBUG_KIT_REQUIRED: False,
+                    HardwarePatchsetSettings.METALLIB_SUPPORT_PKG_REQUIRED: False,
+                },
+            )
+            psv._execute_patchset(copy.deepcopy(mac1_patches))
+            link_mock.assert_called_once_with(
+                str(host_c.payload_local_binaries_root_path),
+                {
+                    "AppleIntelHD5000GraphicsMTLDriver.bundle": "12.7.6-3802-24",
+                    "GeForceMTLDriver.bundle": "12.0 Beta 6-3802-24",
+                },
+            )
+            install_mock.assert_called_once_with(
+                psv.mount_location,
+                source_files_path=str(host_c.payload_local_binaries_root_path),
+            )
+            # CA-signed drivers + CA-signed staged dylib keep Custom Signature intact
+            self.assertFalse(psv._userspace_adhoc_patched)
+
+            # Fallback ad-hoc dylib flips _userspace_adhoc_patched before _write_patchset
+            install_mock.return_value = True
+            psv._execute_patchset(copy.deepcopy(mac1_patches))
+            self.assertTrue(psv._userspace_adhoc_patched)
+
+            link_mock.reset_mock()
+            install_mock.reset_mock()
+            psv._execute_patchset({"AMD Polaris": {}})
+            link_mock.assert_not_called()
+            install_mock.assert_not_called()
 
 
 class AmdTahoeSelectorPatchTests(unittest.TestCase):
@@ -2386,13 +2652,21 @@ class AmdGcnTahoeCompatAndAdhocAmfiTests(unittest.TestCase):
                 defaults.GenerateDefaults(model, host_is_target, c, ignore_settings_file=True)
             return c.disable_cs_lv, c.disable_amfi
 
-        # Default PatchCraft PatcherSupportPkg signs GCN/Broadwell/Vega fixes under PatchCraft Root CA -> no amfi=0x80
+        # Default PatchCraft PatcherSupportPkg signs GCN/Broadwell/Vega/Kepler/Ivy fixes under PatchCraft Root CA -> no amfi=0x80
         self.assertEqual(
             run_defaults("MacPro6,1", os_data.os_data.tahoe.value, device_probe.AMD.Archs.Legacy_GCN_7000, ["SSE4.2"]),
             (False, False),
         )
         self.assertEqual(
             run_defaults("MacBookPro12,1", os_data.os_data.tahoe.value, device_probe.Intel.Archs.Broadwell, ["SSE4.2", "AVX2"]),
+            (False, False),
+        )
+        self.assertEqual(
+            run_defaults("iMac14,2", os_data.os_data.tahoe.value, device_probe.NVIDIA.Archs.Kepler, ["SSE4.2", "AVX2"]),
+            (False, False),
+        )
+        self.assertEqual(
+            run_defaults("MacBookPro10,1", os_data.os_data.monterey.value, device_probe.Intel.Archs.Ivy_Bridge, ["SSE4.2"]),
             (False, False),
         )
         self.assertEqual(
@@ -2418,6 +2692,14 @@ class AmdGcnTahoeCompatAndAdhocAmfiTests(unittest.TestCase):
         self.assertEqual(
             run_defaults("iMac15,1", os_data.os_data.tahoe.value, device_probe.AMD.Archs.Legacy_GCN_8000, ["SSE4.2", "AVX2"], psp_url=dortania_url),
             (False, False),
+        )
+        self.assertEqual(
+            run_defaults("iMac14,2", os_data.os_data.monterey.value, device_probe.NVIDIA.Archs.Kepler, ["SSE4.2", "AVX2"], psp_url=dortania_url),
+            (True, True),
+        )
+        self.assertEqual(
+            run_defaults("MacBookPro10,1", os_data.os_data.monterey.value, device_probe.Intel.Archs.Ivy_Bridge, ["SSE4.2"], psp_url=dortania_url),
+            (True, True),
         )
         self.assertEqual(
             run_defaults("MacBookPro12,1", os_data.os_data.tahoe.value, device_probe.Intel.Archs.Broadwell, ["SSE4.2", "AVX2"], psp_url=dortania_url),
@@ -2482,6 +2764,7 @@ class AmdGcnTahoeCompatAndAdhocAmfiTests(unittest.TestCase):
         self.assertTrue(run_detect("MacPro6,1", device_probe.AMD.Archs.Legacy_GCN_7000, ["SSE4.2"], "", {"org.legacymackexts.CoreTrustAnchor": "0.1.0"}, anchor_loaded=False))
         self.assertFalse(run_detect("MacPro6,1", device_probe.AMD.Archs.Legacy_GCN_7000, ["SSE4.2"], "", {"org.legacymackexts.CoreTrustAnchor": "0.1.0"}, anchor_loaded=True))
         self.assertFalse(run_detect("MacBookPro12,1", device_probe.Intel.Archs.Broadwell, ["SSE4.2", "AVX2"], "", {"org.legacymackexts.CoreTrustAnchor": "0.1.0"}, anchor_loaded=True))
+        self.assertFalse(run_detect("iMac14,2", device_probe.NVIDIA.Archs.Kepler, ["SSE4.2", "AVX2"], "", {"org.legacymackexts.CoreTrustAnchor": "0.1.0"}, anchor_loaded=True))
         self.assertFalse(run_detect("MacPro6,1", device_probe.AMD.Archs.Legacy_GCN_7000, ["SSE4.2"], "amfi=0x80", {}, anchor_loaded=False))
 
         # Upstream Dortania PatcherSupportPkg retains AMFIPass + local ad-hoc gating
@@ -2490,6 +2773,8 @@ class AmdGcnTahoeCompatAndAdhocAmfiTests(unittest.TestCase):
         self.assertFalse(run_detect("MacPro6,1", device_probe.AMD.Archs.Legacy_GCN_7000, ["SSE4.2"], "amfi=0x80", {"com.dhinakg.AMFIPass": "1.4.1"}, psp_url=dortania_url))
         self.assertFalse(run_detect("iMac15,1", device_probe.AMD.Archs.Legacy_GCN_8000, ["SSE4.2", "AVX2"], "", {"com.dhinakg.AMFIPass": "1.4.1"}, psp_url=dortania_url))
         self.assertTrue(run_detect("MacBookPro12,1", device_probe.Intel.Archs.Broadwell, ["SSE4.2", "AVX2"], "", {"com.dhinakg.AMFIPass": "1.4.1"}, psp_url=dortania_url))
+        self.assertTrue(run_detect("iMac14,2", device_probe.NVIDIA.Archs.Kepler, ["SSE4.2", "AVX2"], "", {"com.dhinakg.AMFIPass": "1.4.1"}, psp_url=dortania_url))
+        self.assertFalse(run_detect("iMac14,2", device_probe.NVIDIA.Archs.Kepler, ["SSE4.2", "AVX2"], "amfi=0x80", {"com.dhinakg.AMFIPass": "1.4.1"}, psp_url=dortania_url))
 
 
 if __name__ == "__main__":

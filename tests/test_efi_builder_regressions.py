@@ -128,6 +128,147 @@ class EfiBuilderRegressionTests(unittest.TestCase):
             self.assertTrue((c.kexts_path / "RestrictEvents.kext").is_dir())
             self.assertFalse((c.kexts_path / "RestrictEvents.kext.dSYM").exists())
 
+    def test_angle_smbios_blacklist_boundaries(self):
+        check = misc.BuildMiscellaneous._is_angle_blacklisted_smbios
+        for blocked in [
+            "MacBookAir5,2",
+            "MacBookAir7,2",
+            "MacBookPro9,1",
+            "MacBookPro11,5",
+            "MacBookPro12,1",
+            "MacBook8,1",
+            "MacBook8,1_v2",
+            "Macmini6,2",
+            "Macmini7,1",
+            "iMac12,2",
+            "iMac15,1",
+            "iMac16,2",
+        ]:
+            self.assertTrue(check(blocked), f"Expected {blocked} to be blacklisted by ANGLE")
+
+        for allowed in [
+            "MacBookAir8,1",
+            "MacBookPro13,1",
+            "MacBookPro14,3",
+            "MacBook9,1",
+            "Macmini8,1",
+            "iMac17,1",
+            "iMac18,3",
+            "iMacPro1,1",
+            "MacPro5,1",
+            "MacPro6,1",
+            "MacPro7,1",
+        ]:
+            self.assertFalse(check(allowed), f"Expected {allowed} not to be blacklisted by ANGLE")
+
+    def _run_misc_angle_fixup(
+        self,
+        model: str,
+        *,
+        serial_settings: str = "Minimal",
+        override_smbios: str = "Default",
+        custom_model: bool = False,
+        gpus=None,
+        metal_build: bool = False,
+        imac_vendor: str = "None",
+    ) -> tuple[bool, list[str]]:
+        with tempfile.TemporaryDirectory() as tmp:
+            c, config = _setup_temp_build_tree(tmp)
+            c.serial_settings = serial_settings
+            c.override_smbios = override_smbios
+            c.custom_model = custom_model
+            c.metal_build = metal_build
+            c.imac_vendor = imac_vendor
+            c.computer = types.SimpleNamespace(
+                gpus=gpus or [],
+                internal_keyboard_type=None,
+                trackpad_type=None,
+                pcie_webcam=False,
+                wifi=None,
+            )
+            c.fu_status = False
+            misc.BuildMiscellaneous(model, c, config)
+            kext_enabled = bool(
+                support.BuildSupport(model, c, config)
+                .get_kext_by_bundle_path("AngleMetalFixup.kext")["Enabled"]
+            )
+            nvram = config["NVRAM"]["Add"]["4D1FDA02-38C7-4A6A-9CC6-4BCCA8B30102"]
+            tokens = nvram.get("revpatch", "").split(",") if nvram.get("revpatch") else []
+            return kext_enabled, tokens
+
+    def test_misc_angle_metal_fixup_matrix(self):
+        sandy_bridge = device_probe.Intel(0x8086, 0x0102, class_code=0x030000)
+        terascale2 = device_probe.AMD(0x1002, 0x6741, class_code=0x030000)
+        haswell = device_probe.Intel(0x8086, 0x0D26, class_code=0x030000)
+        kepler = device_probe.NVIDIA(0x10DE, 0x0FE9, class_code=0x030000)
+        amd_gcn = device_probe.AMD(0x1002, 0x6810, class_code=0x030000)
+        skylake = device_probe.Intel(0x8086, 0x1926, class_code=0x030000)
+
+        # Pre-2016 SMBIOS + Metal GPU under Minimal spoofing -> AngleMetalFixup enabled, no RestrictEvents revpatch hacks
+        enabled, tokens = self._run_misc_angle_fixup("MacBookPro11,3", serial_settings="Minimal", gpus=[haswell, kepler])
+        self.assertTrue(enabled)
+        self.assertNotIn("angle", tokens)
+        self.assertNotIn("mtl2", tokens)
+
+        # Moderate spoofing bumps MacBookPro11,3 -> MacBookPro14,3 -> SMBIOS gate not needed
+        enabled, tokens = self._run_misc_angle_fixup("MacBookPro11,3", serial_settings="Moderate", gpus=[haswell, kepler])
+        self.assertFalse(enabled)
+        self.assertNotIn("angle", tokens)
+        self.assertNotIn("mtl2", tokens)
+
+        # Moderate spoofing with explicit pre-2016 override -> AngleMetalFixup enabled
+        enabled, _ = self._run_misc_angle_fixup(
+            "MacBookPro11,3", serial_settings="Moderate", override_smbios="MacBookPro11,5", gpus=[haswell, kepler]
+        )
+        self.assertTrue(enabled)
+
+        # Pre-2016 SMBIOS with AMD GCN Mac2 GPU -> AngleMetalFixup enabled for SMBIOS gate
+        enabled, _ = self._run_misc_angle_fixup("iMac15,1", serial_settings="Minimal", gpus=[amd_gcn])
+        self.assertTrue(enabled)
+
+        # MacPro5,1 / MacPro6,1 / Skylake MacBookPro13,1 -> not SMBIOS-blacklisted
+        for model, gpus in [
+            ("MacPro5,1", [kepler]),
+            ("MacPro6,1", [amd_gcn]),
+            ("MacBookPro13,1", [skylake]),
+        ]:
+            enabled, _ = self._run_misc_angle_fixup(model, serial_settings="Minimal", gpus=gpus)
+            self.assertFalse(enabled, f"Expected AngleMetalFixup disabled for {model}")
+
+        # Stock non-Metal Macs -> disabled
+        for model, gpus, custom in [
+            ("iMac12,1", [sandy_bridge, terascale2], False),
+            ("iMac12,1", [], True),
+            ("MacBookPro8,1", [], True),
+        ]:
+            enabled, _ = self._run_misc_angle_fixup(model, serial_settings="Minimal", gpus=gpus, custom_model=custom)
+            self.assertFalse(enabled)
+
+        # MXM Metal upgrade on pre-2016 iMac -> enabled only when metal_build=True
+        enabled, _ = self._run_misc_angle_fixup(
+            "iMac12,2", serial_settings="Minimal", custom_model=True, metal_build=False, imac_vendor="Nvidia"
+        )
+        self.assertFalse(enabled)
+
+        for vendor in ("Nvidia", "AMD"):
+            enabled, _ = self._run_misc_angle_fixup(
+                "iMac12,2", serial_settings="Minimal", custom_model=True, metal_build=True, imac_vendor=vendor
+            )
+            self.assertTrue(enabled)
+
+    def test_angle_metal_fixup_payloads_present(self):
+        c = constants.Constants()
+        self.assertEqual(c.restrictevents_version, "1.1.7")
+        self.assertEqual(c.anglemetalfixup_version, "0.1.0")
+        self.assertTrue(c.angle_metal_compat_dylib_path.is_file(), f"Missing {c.angle_metal_compat_dylib_path}")
+        for variant in ("RELEASE", "DEBUG"):
+            c.kext_variant = variant
+            self.assertTrue(c.anglemetalfixup_path.is_file(), f"Missing {c.anglemetalfixup_path}")
+            with zipfile.ZipFile(c.anglemetalfixup_path) as zf:
+                names = set(zf.namelist())
+                self.assertIn("AngleMetalFixup.kext/Contents/Info.plist", names)
+                self.assertIn("AngleMetalFixup.kext/Contents/MacOS/AngleMetalFixup", names)
+
     @staticmethod
     def _decode_aml_pkg_length(buf: bytes, pos: int) -> tuple[int, int]:
         lead = buf[pos]
@@ -662,7 +803,7 @@ class EfiBuilderRegressionTests(unittest.TestCase):
                 pcie_webcam=False,
             )
 
-            self.assertEqual(c.patcher_support_pkg_version, "0.0.2")
+            self.assertEqual(c.patcher_support_pkg_version, "0.0.3")
             self.assertEqual(c.t1_key_store_tahoe_version, "1.3.0")
             self.assertEqual(c.legacy_wifi_compat_version, "1.0.0")
             self.assertEqual(c.ioskywalk_version, "1.2.1")

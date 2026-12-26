@@ -12,6 +12,7 @@ This patcher is made of multiple external applications from different people and
   * [FeatureUnlock](https://github.com/acidanthera/FeatureUnlock/blob/master/LICENSE.txt)
   * [Innie](https://github.com/cdf/Innie/blob/master/LICENSE.txt)
   * [CoreTrustAnchor](https://github.com/cook0001/LegacyMacKexts/blob/main/LICENSE) (and `PatchCraftAnchor`, Copyright (c) 2026 Daniel Cook (cook0001))
+  * [AngleMetalFixup](https://github.com/cook0001/LegacyMacKexts/blob/main/LICENSE) (and `libAngleMetalCompat.dylib`, Copyright (c) 2026 Daniel Cook (cook0001))
   * [GCN31001Compat.dylib](https://github.com/cook0001/PatcherSupportPkg/tree/master/src/GCN31001Compat) (Copyright (c) 2026 Daniel Cook (cook0001), BSD 3-Clause License)
 * GPL 2.0
   * [NVMeFix](https://github.com/acidanthera/NVMeFix/blob/master/LICENSE.txt)

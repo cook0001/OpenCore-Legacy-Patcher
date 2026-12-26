@@ -535,6 +535,258 @@ class SysPatchHelpers:
         return self._macho_is_adhoc_signed(data)
 
 
+    ANGLE_METAL_COMPAT_INSTALL_PATH = "/System/Library/PrivateFrameworks/libAngleMetalCompat.dylib"
+    ANGLE_METAL_COMPAT_PSP_RELPATH = "AngleMetalCompat/System/Library/PrivateFrameworks/libAngleMetalCompat.dylib"
+    ANGLE_MAC1_DRIVER_TARGETS = (
+        (
+            "Intel Ivy Bridge",
+            "AppleIntelHD4000GraphicsMTLDriver.bundle",
+            "AppleIntelHD4000GraphicsMTLDriver",
+            "com.apple.driver.AppleIntelHD4000GraphicsMTLDriver",
+        ),
+        (
+            "Intel Haswell",
+            "AppleIntelHD5000GraphicsMTLDriver.bundle",
+            "AppleIntelHD5000GraphicsMTLDriver",
+            "com.apple.driver.AppleIntelHD5000GraphicsMTLDriver",
+        ),
+        (
+            "Intel Broadwell",
+            "AppleIntelBDWGraphicsMTLDriver.bundle",
+            "AppleIntelBDWGraphicsMTLDriver",
+            "com.apple.driver.AppleIntelBDWGraphicsMTLDriver",
+        ),
+        (
+            "Nvidia Kepler",
+            "GeForceMTLDriver.bundle",
+            "GeForceMTLDriver",
+            "com.apple.GeForceMTLDriver",
+        ),
+    )
+
+
+    @staticmethod
+    def _link_weak_dylib_macho(
+        data: bytearray,
+        dylib_path: str,
+        current_version: int = 0x00000100,
+        compat_version: int = 0x00000100,
+    ) -> bool:
+        """
+        Append an 8-byte-aligned LC_LOAD_WEAK_DYLIB load command into existing
+        Mach-O header slack without shifting segments, sections, or offsets.
+        Returns True if modified, False if already linked weakly.
+        """
+        if len(data) < 32:
+            raise Exception("Binary too small to be a 64-bit Mach-O")
+
+        magic, cputype, _, _, ncmds, sizeofcmds, _, _ = struct.unpack_from("<IIIIIIII", data, 0)
+        if magic != 0xFEEDFACF or cputype != 0x01000007:
+            raise Exception(f"Unsupported Mach-O header (magic=0x{magic:x}, cputype=0x{cputype:x})")
+
+        hdr_end = 32 + sizeofcmds
+        if hdr_end > len(data):
+            raise Exception("Mach-O load commands extend past EOF")
+
+        dylib_bytes = dylib_path.encode("utf-8") + b"\x00"
+        needed = (24 + len(dylib_bytes) + 7) & ~7
+
+        dylib_cmds = {0xC, 0x80000018, 0x8000001F, 0x20, 0x80000023}
+        linkedit_cmds = {0x1D, 0x26, 0x29, 0x80000033, 0x80000034}
+        zerofill_types = {0x1, 0xC, 0x12}
+
+        min_data_off = len(data)
+        off = 32
+        for _ in range(ncmds):
+            if off + 8 > hdr_end:
+                raise Exception("Truncated Mach-O load command")
+            cmd, cmdsize = struct.unpack_from("<II", data, off)
+            if cmdsize < 8 or (cmdsize % 8) != 0 or off + cmdsize > hdr_end:
+                raise Exception(f"Invalid Mach-O load command size {cmdsize} at 0x{off:x}")
+
+            if cmd == 0x19:  # LC_SEGMENT_64
+                if cmdsize < 72:
+                    raise Exception("Truncated LC_SEGMENT_64")
+                _, _, fileoff, filesize, _, _, nsects, _ = struct.unpack_from("<QQQQIIII", data, off + 24)
+                if 72 + nsects * 80 > cmdsize:
+                    raise Exception("LC_SEGMENT_64 sections exceed cmdsize")
+                if filesize > 0 and fileoff > 0 and fileoff < min_data_off:
+                    min_data_off = fileoff
+                for s in range(nsects):
+                    s_off = off + 72 + s * 80
+                    _, sect_size, sect_offset, _, _, _, sect_flags = struct.unpack_from("<QQIIIII", data, s_off + 32)
+                    if sect_size > 0 and sect_offset > 0 and (sect_flags & 0xFF) not in zerofill_types:
+                        if sect_offset < min_data_off:
+                            min_data_off = sect_offset
+            elif cmd == 0x2:  # LC_SYMTAB
+                if cmdsize >= 24:
+                    symoff, nsyms, stroff, strsize = struct.unpack_from("<IIII", data, off + 8)
+                    if nsyms > 0 and 0 < symoff < min_data_off:
+                        min_data_off = symoff
+                    if strsize > 0 and 0 < stroff < min_data_off:
+                        min_data_off = stroff
+            elif cmd == 0xB:  # LC_DYSYMTAB
+                if cmdsize >= 80:
+                    vals = struct.unpack_from("<18I", data, off + 8)
+                    for count_idx, off_idx in ((7, 6), (9, 8), (11, 10), (13, 12), (15, 14), (17, 16)):
+                        if vals[count_idx] > 0 and 0 < vals[off_idx] < min_data_off:
+                            min_data_off = vals[off_idx]
+            elif cmd in (0x22, 0x80000022):  # LC_DYLD_INFO / LC_DYLD_INFO_ONLY
+                if cmdsize >= 48:
+                    vals = struct.unpack_from("<10I", data, off + 8)
+                    for idx in range(0, 10, 2):
+                        if vals[idx + 1] > 0 and 0 < vals[idx] < min_data_off:
+                            min_data_off = vals[idx]
+            elif cmd in linkedit_cmds:
+                if cmdsize >= 16:
+                    dataoff, datasize = struct.unpack_from("<II", data, off + 8)
+                    if datasize > 0 and 0 < dataoff < min_data_off:
+                        min_data_off = dataoff
+            elif cmd in dylib_cmds:
+                if cmdsize < 24:
+                    raise Exception("Truncated dylib load command")
+                name_off = struct.unpack_from("<I", data, off + 8)[0]
+                if name_off < 24 or name_off >= cmdsize:
+                    raise Exception("Invalid dylib name offset")
+                raw = bytes(data[off + name_off:off + cmdsize])
+                nul = raw.find(b"\x00")
+                if nul == -1:
+                    raise Exception("Unterminated dylib name")
+                existing = raw[:nul].decode("utf-8", errors="replace")
+                if existing == dylib_path:
+                    if cmd == 0x80000018:
+                        return False
+                    raise Exception(f"Dylib {dylib_path} already linked with non-weak command 0x{cmd:x}")
+
+            off += cmdsize
+
+        if off != hdr_end:
+            raise Exception("Mach-O load command walk mismatch")
+
+        slack = min_data_off - hdr_end if min_data_off > hdr_end else 0
+        if slack < needed:
+            raise Exception(f"Insufficient Mach-O header slack ({slack}B < {needed}B)")
+
+        cmd_blob = bytearray(needed)
+        struct.pack_into("<IIIIII", cmd_blob, 0, 0x80000018, needed, 24, 2, current_version, compat_version)
+        cmd_blob[24:24 + len(dylib_bytes)] = dylib_bytes
+        data[hdr_end:hdr_end + needed] = cmd_blob
+
+        struct.pack_into("<II", data, 16, ncmds + 1, sizeofcmds + needed)
+        return True
+
+
+    def angle_metal_compat_link_driver(
+        self,
+        driver_binary_path: Union[str, Path],
+        identifier: str,
+        dylib_path: str = ANGLE_METAL_COMPAT_INSTALL_PATH,
+        bundle_root: Optional[Path] = None,
+    ) -> bool:
+        path = Path(driver_binary_path)
+        if not path.exists():
+            logging.info(f"Error: Could not find {path}")
+            raise Exception(f"Failed to find {path.name}, cannot link ANGLE Metal compatibility library!!!")
+
+        data = bytearray(path.read_bytes())
+        if not self._link_weak_dylib_macho(data, dylib_path):
+            logging.info(f"- {path.name} already weakly linked to {Path(dylib_path).name}")
+            return False
+
+        logging.info(f"- Linking {path.name} -> {dylib_path} (LC_LOAD_WEAK_DYLIB)")
+        self._adhoc_resign_macho(data, identifier, bundle_root=bundle_root)
+        path.write_bytes(data)
+        return True
+
+
+    def angle_metal_compat_link_drivers(
+        self,
+        source_files_path: Union[str, Path],
+        driver_versions: dict[str, str],
+        dylib_path: str = ANGLE_METAL_COMPAT_INSTALL_PATH,
+    ) -> list[Path]:
+        """
+        Weakly link staged MTLGPUFamilyMac1 Metal driver binaries in source_files_path
+        against libAngleMetalCompat.dylib and rebuild their embedded ad-hoc code
+        signatures in place.
+        """
+        root = Path(source_files_path)
+        linked: list[Path] = []
+        for _, bundle_name, exec_name, identifier in self.ANGLE_MAC1_DRIVER_TARGETS:
+            bundle_version = driver_versions.get(bundle_name)
+            if not bundle_version:
+                continue
+            bundle_dir = root / bundle_version / "System/Library/Extensions" / bundle_name
+            primary = bundle_dir / "Contents/MacOS" / exec_name
+            if self.angle_metal_compat_link_driver(primary, identifier, dylib_path=dylib_path, bundle_root=bundle_dir):
+                linked.append(primary)
+        return linked
+
+
+    def angle_metal_compat_has_adhoc_drivers(
+        self,
+        source_files_path: Union[str, Path],
+        driver_versions: dict[str, str],
+    ) -> bool:
+        """
+        Return True if any staged MTLGPUFamilyMac1 driver targeted for
+        libAngleMetalCompat.dylib linking carries an ad-hoc code signature.
+        """
+        root = Path(source_files_path)
+        for _, bundle_name, exec_name, _ in self.ANGLE_MAC1_DRIVER_TARGETS:
+            bundle_version = driver_versions.get(bundle_name)
+            if not bundle_version:
+                continue
+            primary = root / bundle_version / "System/Library/Extensions" / bundle_name / "Contents/MacOS" / exec_name
+            if primary.is_file() and self._macho_is_adhoc_signed(primary):
+                return True
+        return False
+
+
+    def install_angle_metal_compat_dylib(
+        self,
+        mount_location: Union[str, Path],
+        source_files_path: Optional[Union[str, Path]] = None,
+    ) -> bool:
+        """
+        Install compiled libAngleMetalCompat.dylib to the target root volume's
+        /System/Library/PrivateFrameworks directory (sandbox-allowed by system.sb).
+        Prefers the staged PatcherSupportPkg copy (signed under PatchCraft Root CA)
+        and falls back to the bundled payload copy when absent.
+        Returns True if the installed dylib carries an ad-hoc signature.
+        """
+        src: Optional[Path] = None
+        if source_files_path is not None:
+            staged = Path(source_files_path) / self.ANGLE_METAL_COMPAT_PSP_RELPATH
+            if staged.is_file():
+                src = staged
+        if src is None:
+            src = Path(self.constants.angle_metal_compat_dylib_path)
+        if not src.is_file():
+            raise Exception(f"Missing ANGLE Metal compatibility library payload at {src}")
+
+        mount_root = Path(mount_location) if str(mount_location) not in ("", "/") else Path("/")
+        dest_dir = mount_root / "System/Library/PrivateFrameworks"
+        dest = dest_dir / src.name
+        logging.info(f"- Installing {src.name} to {dest_dir}")
+        subprocess_wrapper.run_as_root_and_verify(
+            ["/usr/bin/ditto", str(src), str(dest)],
+            stdout=subprocess.PIPE,
+            stderr=subprocess.STDOUT,
+        )
+        subprocess_wrapper.run_as_root_and_verify(
+            ["/bin/chmod", "755", str(dest)],
+            stdout=subprocess.PIPE,
+            stderr=subprocess.STDOUT,
+        )
+        subprocess_wrapper.run_as_root_and_verify(
+            ["/usr/sbin/chown", "root:wheel", str(dest)],
+            stdout=subprocess.PIPE,
+            stderr=subprocess.STDOUT,
+        )
+        return self._macho_is_adhoc_signed(src)
+
+
     def amd_gcn_tahoe_compat_patch(
         self,
         source_files_path: Union[str, Path],

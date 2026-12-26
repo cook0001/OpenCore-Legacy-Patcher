@@ -386,10 +386,19 @@ class GenerateDefaults:
             rosetta_active = False
             target_os = os_data.os_data.tahoe.value
 
+        if target_os >= os_data.os_data.monterey.value:
+            if any(
+                arch in (
+                    device_probe.NVIDIA.Archs.Kepler,
+                    device_probe.Intel.Archs.Ivy_Bridge,
+                )
+                for arch in gpu_archs
+            ):
+                return True
+
         if target_os >= os_data.os_data.ventura.value:
             if any(
                 arch in (
-                    device_probe.Intel.Archs.Ivy_Bridge,
                     device_probe.Intel.Archs.Haswell,
                     device_probe.Intel.Archs.Broadwell,
                 )
