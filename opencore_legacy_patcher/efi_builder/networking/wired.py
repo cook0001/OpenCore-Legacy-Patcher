@@ -2,6 +2,8 @@
 wired.py: Class for handling Wired Networking Patches, invocation from build.py
 """
 
+import logging
+
 from .. import support
 
 from ... import constants
@@ -70,6 +72,9 @@ class BuildWiredNetworking:
         """
         # i210 NICs are broke in macOS 14 due to driver kit downgrades
         # See ECM logic for why it's always enabled
+        if self.constants.allow_i210_ethernet is False:
+            logging.info("- Skipping CatalinaIntelI210Ethernet (disabled in settings)")
+            return
         if not self.model in smbios_data.smbios_dictionary:
             return
         if smbios_data.smbios_dictionary[self.model]["Max OS Supported"] >= os_data.os_data.sonoma:
@@ -100,7 +105,8 @@ class BuildWiredNetworking:
                     # Apple's IOSkywalkFamily in DriverKit requires VT-D support
                     # Applicable for pre-Ivy Bridge models
                     if controller.chipset == device_probe.IntelEthernet.Chipsets.AppleIntelI210Ethernet:
-                        support.BuildSupport(self.model, self.constants, self.config).enable_kext("CatalinaIntelI210Ethernet.kext", self.constants.i210_version, self.constants.i210_path)
+                        if self.constants.allow_i210_ethernet is True:
+                            support.BuildSupport(self.model, self.constants, self.config).enable_kext("CatalinaIntelI210Ethernet.kext", self.constants.i210_version, self.constants.i210_path)
                     elif controller.chipset == device_probe.IntelEthernet.Chipsets.AppleIntel8254XEthernet:
                         support.BuildSupport(self.model, self.constants, self.config).enable_kext("AppleIntel8254XEthernet.kext", self.constants.intel_8254x_version, self.constants.intel_8254x_path)
                     elif controller.chipset == device_probe.IntelEthernet.Chipsets.Intel82574L:

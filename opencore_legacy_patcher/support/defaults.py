@@ -47,6 +47,9 @@ class GenerateDefaults:
         self.constants.xhci_boot = False
         self.constants.nvme_boot = False
         self.constants.enable_wake_on_wlan = False
+        self.constants.allow_brcm_fixup = True
+        self.constants.allow_i210_ethernet = True
+        self.constants.minimal_logging = False
         self.constants.disable_tb = False
         self.constants.dGPU_switch = False
         self.constants.disallow_cpufriend = False

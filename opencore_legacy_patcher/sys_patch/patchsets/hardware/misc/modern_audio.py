@@ -3,6 +3,7 @@ modern_audio.py: Modern Audio patch set for macOS 26
 """
 
 from ..base import BaseHardware, HardwareVariant
+from .legacy_audio import LegacyAudio
 
 from ...base import PatchType
 
@@ -27,7 +28,10 @@ class ModernAudio(BaseHardware):
 
     def present(self) -> bool:
         model_data = smbios_data.smbios_dictionary.get(self._computer.real_model)
-        return model_data is not None and model_data.get("SecureBootModel", "Default") is None
+        if model_data is None or model_data.get("SecureBootModel", "Default") is not None:
+            return False
+        # Do not overwrite LegacyAudio (10.11.6 Realtek / 10.13.6 Non-GOP AppleHDA) on Tahoe
+        return not LegacyAudio(self._xnu_major, self._xnu_minor, self._os_build, self._constants).present()
 
 
     def native_os(self) -> bool:

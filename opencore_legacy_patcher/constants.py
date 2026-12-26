@@ -190,8 +190,9 @@ class Constants:
         self.custom_model:     Optional[str] = None
 
         ## OpenCore Settings
-        self.opencore_debug: bool = False # Enable OpenCore debug
-        self.boot_efi:       bool = False # Use EFI/BOOT/BOOTx64.efi vs boot.efi bootstrap
+        self.opencore_debug:  bool = False # Enable OpenCore debug
+        self.minimal_logging: bool = False # Disable baseline AppleDebug/ApplePanic/Target and keepsyms=1
+        self.boot_efi:        bool = False # Use EFI/BOOT/BOOTx64.efi vs boot.efi bootstrap
         self.showpicker:     bool = True  # Show or Hide OpenCore's Boot Picker
         self.nvram_write:    bool = True  # Write to hardware NVRAM
         self.oc_timeout:      int = 5  #    Set OpenCore timeout
@@ -251,6 +252,8 @@ class Constants:
         ## Miscellaneous build settings
         self.disallow_cpufriend:     bool = False  # Disable CPUFriend
         self.enable_wake_on_wlan:    bool = False  # Allow Wake on WLAN for modern Broadcom
+        self.allow_brcm_fixup:       bool = True   # Allow AirportBrcmFixup and brcmfx-country for native AirportBrcmNIC
+        self.allow_i210_ethernet:    bool = True   # Allow CatalinaIntelI210Ethernet for Intel I210 adapters
         self.disable_tb:             bool = False  # Disable Thunderbolt Controller
         self.dGPU_switch:            bool = False  # Set Display GPU Switching for Windows
         self.force_surplus:          bool = False  # Force SurPlus patch in newer OSes

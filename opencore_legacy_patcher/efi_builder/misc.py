@@ -361,6 +361,17 @@ xw
         Debug Handler for OpenCorePkg and Kernel Space
         """
 
+        if self.constants.minimal_logging is True:
+            if self.constants.opencore_debug is False:
+                logging.info("- Enabling minimal OpenCore logging (AppleDebug/ApplePanic off, Target=0)")
+                self.config["Misc"]["Debug"]["AppleDebug"] = False
+                self.config["Misc"]["Debug"]["ApplePanic"] = False
+                self.config["Misc"]["Debug"]["Target"] = 0
+            if self.constants.kext_debug is False:
+                nvram_boot = self.config["NVRAM"]["Add"]["7C436110-AB2A-4BBB-A880-FE41995C9F82"]
+                boot_args = [arg for arg in nvram_boot.get("boot-args", "").split() if arg != "keepsyms=1"]
+                nvram_boot["boot-args"] = " ".join(boot_args)
+
         if self.constants.verbose_debug is True:
             logging.info("- Enabling Verbose boot")
             self.config["NVRAM"]["Add"]["7C436110-AB2A-4BBB-A880-FE41995C9F82"]["boot-args"] += " -v"

@@ -2491,6 +2491,40 @@ class AmdGcnTahoeCompatAndAdhocAmfiTests(unittest.TestCase):
         self.assertFalse(run_detect("iMac15,1", device_probe.AMD.Archs.Legacy_GCN_8000, ["SSE4.2", "AVX2"], "", {"com.dhinakg.AMFIPass": "1.4.1"}, psp_url=dortania_url))
         self.assertTrue(run_detect("MacBookPro12,1", device_probe.Intel.Archs.Broadwell, ["SSE4.2", "AVX2"], "", {"com.dhinakg.AMFIPass": "1.4.1"}, psp_url=dortania_url))
 
+    def test_tahoe_modern_audio_defers_to_legacy_audio(self):
+        from opencore_legacy_patcher.sys_patch.patchsets.hardware.misc.legacy_audio import LegacyAudio
+        from opencore_legacy_patcher.sys_patch.patchsets.hardware.misc.modern_audio import ModernAudio
+
+        def check_audio(model: str, xnu_major: int, applealc_loaded: bool):
+            c = _make_constants_for_host(model)
+            with mock.patch(
+                "opencore_legacy_patcher.sys_patch.patchsets.hardware.misc.legacy_audio.utilities.check_kext_loaded",
+                return_value=applealc_loaded,
+            ):
+                legacy = LegacyAudio(xnu_major, 0, "25G450", c)
+                modern = ModernAudio(xnu_major, 0, "25G450", c)
+                return (
+                    legacy.present(),
+                    modern.present(),
+                    legacy.requires_kernel_debug_kit(),
+                    modern.requires_kernel_debug_kit(),
+                )
+
+        # Modern non-T2 Mac on Tahoe uses ModernAudio only
+        self.assertEqual(check_audio("iMac14,2", os_data.os_data.tahoe.value, True), (False, True, True, True))
+
+        # Realtek iMac7,1 / iMac8,1 on Tahoe use LegacyAudio (10.11.6) and must not be overwritten by ModernAudio
+        self.assertEqual(check_audio("iMac7,1", os_data.os_data.tahoe.value, True), (True, False, True, True))
+        self.assertEqual(check_audio("iMac8,1", os_data.os_data.tahoe.value, False), (True, False, True, True))
+        self.assertEqual(check_audio("iMac7,1", os_data.os_data.sequoia.value, True), (True, False, False, False))
+
+        # Pre-2012 Non-GOP Mac without AppleALC uses LegacyAudio (10.13.6); with AppleALC uses ModernAudio (26.0 Beta 1)
+        self.assertEqual(check_audio("iMac12,1", os_data.os_data.tahoe.value, False), (True, False, True, True))
+        self.assertEqual(check_audio("iMac12,1", os_data.os_data.tahoe.value, True), (False, True, True, True))
+
+        # T2 Mac uses neither LegacyAudio nor ModernAudio
+        self.assertEqual(check_audio("MacBookPro16,1", os_data.os_data.tahoe.value, False), (False, False, True, True))
+
 
 if __name__ == "__main__":
     unittest.main()

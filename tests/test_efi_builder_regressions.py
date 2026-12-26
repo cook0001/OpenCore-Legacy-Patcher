@@ -22,7 +22,7 @@ install_linux_stubs_if_needed()
 from opencore_legacy_patcher import constants  # noqa: E402
 from opencore_legacy_patcher.detections import device_probe  # noqa: E402
 from opencore_legacy_patcher.efi_builder import acpi_builder, graphics_audio, misc, smbios, support, usb_map  # noqa: E402
-from opencore_legacy_patcher.efi_builder.networking import wireless  # noqa: E402
+from opencore_legacy_patcher.efi_builder.networking import wired, wireless  # noqa: E402
 
 
 def _setup_temp_build_tree(tmp: str) -> tuple[constants.Constants, dict]:
@@ -759,6 +759,264 @@ class EfiBuilderRegressionTests(unittest.TestCase):
 
         with mock.patch("opencore_legacy_patcher.support.utilities.subprocess.run", return_value=fake_empty):
             self.assertFalse(utilities.check_coretrust_anchor_loaded("dev.patchcraft.root-ca"))
+
+    def test_wireless_allow_brcm_fixup_opt_out_and_fake_id_safety(self):
+        pci_path = "PciRoot(0x0)/Pci(0x1C,0x2)/Pci(0x0,0x0)"
+
+        # Default (allow_brcm_fixup=True) enables AirportBrcmFixup + brcmfx-country on AirportBrcmNIC
+        with tempfile.TemporaryDirectory() as tmp:
+            c, config = _setup_temp_build_tree(tmp)
+            wifi = device_probe.Broadcom(0x14E4, 0x43A0, class_code=0x028000, name="ARPT", pci_path=pci_path)
+            wifi.country_code = "IT"
+            wifi.chipset = device_probe.Broadcom.Chipsets.AirportBrcmNIC
+            c.computer = types.SimpleNamespace(wifi=wifi)
+            c.validate = False
+            wireless.BuildWirelessNetworking("iMac14,2", c, config)
+            brcm = next(k for k in config["Kernel"]["Add"] if k["BundlePath"] == "AirportBrcmFixup.kext")
+            self.assertTrue(brcm["Enabled"])
+            self.assertEqual(config["DeviceProperties"]["Add"][pci_path]["brcmfx-country"], "IT")
+
+        # Opt-out (allow_brcm_fixup=False) skips AirportBrcmFixup, country override, and -brcmfxwowl while keeping modern Wi-Fi
+        with tempfile.TemporaryDirectory() as tmp:
+            c, config = _setup_temp_build_tree(tmp)
+            wifi = device_probe.Broadcom(0x14E4, 0x43A0, class_code=0x028000, name="ARPT", pci_path=pci_path)
+            wifi.country_code = "IT"
+            wifi.chipset = device_probe.Broadcom.Chipsets.AirportBrcmNIC
+            c.computer = types.SimpleNamespace(wifi=wifi)
+            c.validate = False
+            c.allow_brcm_fixup = False
+            c.enable_wake_on_wlan = True
+            wireless.BuildWirelessNetworking("iMac14,2", c, config)
+            brcm = next(k for k in config["Kernel"]["Add"] if k["BundlePath"] == "AirportBrcmFixup.kext")
+            skywalk = next(k for k in config["Kernel"]["Add"] if k["BundlePath"] == "IOSkywalkFamily.kext")
+            self.assertFalse(brcm["Enabled"])
+            self.assertTrue(skywalk["Enabled"])
+            self.assertNotIn(pci_path, config["DeviceProperties"]["Add"])
+            boot_args = config["NVRAM"]["Add"]["7C436110-AB2A-4BBB-A880-FE41995C9F82"]["boot-args"].split()
+            self.assertFalse(any(arg.startswith("brcmfx-country=") for arg in boot_args))
+            self.assertNotIn("-brcmfxwowl", boot_args)
+
+        # Prebuilt assumption for AirportBrcmNIC also respects allow_brcm_fixup=False
+        with tempfile.TemporaryDirectory() as tmp:
+            c, config = _setup_temp_build_tree(tmp)
+            c.custom_model = "iMac14,2"
+            c.allow_brcm_fixup = False
+            wireless.BuildWirelessNetworking("iMac14,2", c, config)
+            brcm = next(k for k in config["Kernel"]["Add"] if k["BundlePath"] == "AirportBrcmFixup.kext")
+            skywalk = next(k for k in config["Kernel"]["Add"] if k["BundlePath"] == "IOSkywalkFamily.kext")
+            self.assertFalse(brcm["Enabled"])
+            self.assertTrue(skywalk["Enabled"])
+
+        # AirPortBrcm4360 fake-ID cards MUST retain AirportBrcmFixup + injector even if allow_brcm_fixup=False
+        with tempfile.TemporaryDirectory() as tmp:
+            c, config = _setup_temp_build_tree(tmp)
+            wifi = device_probe.Broadcom(0x14E4, 0x4331, class_code=0x028000, name="ARPT", pci_path=pci_path)
+            wifi.country_code = "IT"
+            wifi.chipset = device_probe.Broadcom.Chipsets.AirPortBrcm4360
+            c.computer = types.SimpleNamespace(wifi=wifi)
+            c.validate = False
+            c.allow_brcm_fixup = False
+            wireless.BuildWirelessNetworking("iMac12,1", c, config)
+            brcm = next(k for k in config["Kernel"]["Add"] if k["BundlePath"] == "AirportBrcmFixup.kext")
+            inj = next(
+                k for k in config["Kernel"]["Add"]
+                if k["BundlePath"] == "AirportBrcmFixup.kext/Contents/PlugIns/AirPortBrcmNIC_Injector.kext"
+            )
+            self.assertTrue(brcm["Enabled"])
+            self.assertTrue(inj["Enabled"])
+
+    def test_wired_allow_i210_ethernet_toggle(self):
+        # Default enables CatalinaIntelI210Ethernet with MinKernel 23.0.0 on iMac14,2
+        with tempfile.TemporaryDirectory() as tmp:
+            c, config = _setup_temp_build_tree(tmp)
+            c.custom_model = "iMac14,2"
+            wired.BuildWiredNetworking("iMac14,2", c, config)
+            i210 = next(k for k in config["Kernel"]["Add"] if k["BundlePath"] == "CatalinaIntelI210Ethernet.kext")
+            self.assertTrue(i210["Enabled"])
+            self.assertEqual(i210["MinKernel"], "23.0.0")
+
+        # Opt-out skips CatalinaIntelI210Ethernet on both iMac14,2 and hardware-detected pre-Ivy Bridge I210
+        with tempfile.TemporaryDirectory() as tmp:
+            c, config = _setup_temp_build_tree(tmp)
+            c.custom_model = "iMac14,2"
+            c.allow_i210_ethernet = False
+            wired.BuildWiredNetworking("iMac14,2", c, config)
+            i210 = next(k for k in config["Kernel"]["Add"] if k["BundlePath"] == "CatalinaIntelI210Ethernet.kext")
+            self.assertFalse(i210["Enabled"])
+
+        with tempfile.TemporaryDirectory() as tmp:
+            c, config = _setup_temp_build_tree(tmp)
+            nic = device_probe.IntelEthernet(0x8086, 0x1533, class_code=0x020000)
+            nic.chipset = device_probe.IntelEthernet.Chipsets.AppleIntelI210Ethernet
+            c.computer = types.SimpleNamespace(ethernet=[nic])
+            c.allow_i210_ethernet = False
+            wired.BuildWiredNetworking("MacPro5,1", c, config)
+            i210 = next(k for k in config["Kernel"]["Add"] if k["BundlePath"] == "CatalinaIntelI210Ethernet.kext")
+            self.assertFalse(i210["Enabled"])
+
+    def test_misc_minimal_logging_and_debug_precedence(self):
+        def _run_debug(minimal_logging=False, opencore_debug=False, kext_debug=False):
+            with tempfile.TemporaryDirectory() as tmp:
+                c, config = _setup_temp_build_tree(tmp)
+                c.minimal_logging = minimal_logging
+                c.opencore_debug = opencore_debug
+                c.kext_debug = kext_debug
+                obj = misc.BuildMiscellaneous.__new__(misc.BuildMiscellaneous)
+                obj.model = "iMac14,2"
+                obj.constants = c
+                obj.config = config
+                obj._debug_handling()
+                return config
+
+        # Default keeps AppleDebug/ApplePanic/Target=3 and keepsyms=1
+        cfg_default = _run_debug()
+        self.assertTrue(cfg_default["Misc"]["Debug"]["AppleDebug"])
+        self.assertTrue(cfg_default["Misc"]["Debug"]["ApplePanic"])
+        self.assertEqual(cfg_default["Misc"]["Debug"]["Target"], 3)
+        self.assertIn("keepsyms=1", cfg_default["NVRAM"]["Add"]["7C436110-AB2A-4BBB-A880-FE41995C9F82"]["boot-args"].split())
+
+        # Minimal logging disables baseline debug flags and keepsyms=1 while retaining debug=0x100
+        cfg_min = _run_debug(minimal_logging=True)
+        self.assertFalse(cfg_min["Misc"]["Debug"]["AppleDebug"])
+        self.assertFalse(cfg_min["Misc"]["Debug"]["ApplePanic"])
+        self.assertEqual(cfg_min["Misc"]["Debug"]["Target"], 0)
+        args_min = cfg_min["NVRAM"]["Add"]["7C436110-AB2A-4BBB-A880-FE41995C9F82"]["boot-args"].split()
+        self.assertNotIn("keepsyms=1", args_min)
+        self.assertIn("debug=0x100", args_min)
+
+        # Explicit opencore_debug / kext_debug still take precedence over minimal_logging
+        cfg_oc = _run_debug(minimal_logging=True, opencore_debug=True)
+        self.assertTrue(cfg_oc["Misc"]["Debug"]["AppleDebug"])
+        self.assertTrue(cfg_oc["Misc"]["Debug"]["ApplePanic"])
+        self.assertEqual(cfg_oc["Misc"]["Debug"]["Target"], 0x43)
+
+        cfg_kext = _run_debug(minimal_logging=True, kext_debug=True)
+        args_kext = cfg_kext["NVRAM"]["Add"]["7C436110-AB2A-4BBB-A880-FE41995C9F82"]["boot-args"].split()
+        self.assertIn("keepsyms=1", args_kext)
+        self.assertIn("-liludbgall", args_kext)
+
+    def test_settings_toggles_defaults_cli_and_resettable(self):
+        from opencore_legacy_patcher.support import arguments, defaults
+        try:
+            from tests._linux_stubs import install_wx_stubs_if_needed
+        except ModuleNotFoundError:
+            from _linux_stubs import install_wx_stubs_if_needed
+        install_wx_stubs_if_needed()
+        from opencore_legacy_patcher.wx_gui import gui_settings
+
+        for attr in ("minimal_logging", "allow_brcm_fixup", "allow_i210_ethernet"):
+            self.assertIn(attr, gui_settings.SettingsPanel._RESETTABLE_CONSTANTS)
+
+        # GenerateDefaults resets all 3 and restores persisted GUI:* settings
+        with tempfile.TemporaryDirectory() as tmp:
+            plist_path = Path(tmp) / "settings.plist"
+            plistlib.dump(
+                {
+                    "GUI:minimal_logging": True,
+                    "GUI:allow_brcm_fixup": False,
+                    "GUI:allow_i210_ethernet": False,
+                },
+                plist_path.open("wb"),
+            )
+            c = constants.Constants()
+            c.minimal_logging = True
+            c.allow_brcm_fixup = False
+            c.allow_i210_ethernet = False
+            c.computer = types.SimpleNamespace(
+                real_model="iMac14,2",
+                gpus=[],
+                cpu=types.SimpleNamespace(leafs=["SSE4.2", "AVX2"]),
+                wifi=None,
+                ethernet=[],
+                usb_controllers=[],
+                storage=[],
+                firmware_vendor="Apple",
+                opencore_version="",
+                oclp_version="",
+                oclp_sys_signed=True,
+                rosetta_active=False,
+                third_party_sata_ssd=False,
+                internal_keyboard_type="",
+            )
+            with mock.patch("opencore_legacy_patcher.support.global_settings.GlobalEnviromentSettings") as mock_ges:
+                mock_ges.return_value.global_settings_plist = plist_path
+                defaults.GenerateDefaults("iMac14,2", True, c, ignore_settings_file=True)
+                self.assertFalse(c.minimal_logging)
+                self.assertTrue(c.allow_brcm_fixup)
+                self.assertTrue(c.allow_i210_ethernet)
+
+                defaults.GenerateDefaults("iMac14,2", True, c, ignore_settings_file=False)
+                self.assertTrue(c.minimal_logging)
+                self.assertFalse(c.allow_brcm_fixup)
+                self.assertFalse(c.allow_i210_ethernet)
+
+        # CLI flags wire cleanly into BuildOpenCore
+        c_cli = constants.Constants()
+        c_cli.computer = types.SimpleNamespace(real_model="iMac14,2")
+        parsed = types.SimpleNamespace(
+            validate=False, ocpbp=False, target_vol=None, unpatch_target_vol=None,
+            sync_esp=False, offline_assets_dir=None, build=True, patch_sys_vol=False,
+            unpatch_sys_vol=False, prepare_for_update=False, cache_os=False, auto_patch=False,
+            model="iMac14,2", verbose=False, debug_oc=False, debug_kext=False,
+            minimal_logging=True, hide_picker=False, disable_sip=False, disable_smb=False,
+            vault=False, firewire=False, nvme=False, wlan=False,
+            no_brcm_fixup=True, no_i210_ethernet=True, disable_tb=False, force_surplus=False,
+            moderate_smbios=False, smbios_spoof=None, support_all=False,
+        )
+        with (
+            mock.patch("opencore_legacy_patcher.support.arguments.defaults.GenerateDefaults"),
+            mock.patch("opencore_legacy_patcher.support.arguments.build.BuildOpenCore") as mock_build,
+        ):
+            arguments.arguments(c_cli, parsed_args=parsed)
+        mock_build.assert_called_once()
+        self.assertTrue(c_cli.minimal_logging)
+        self.assertFalse(c_cli.allow_brcm_fixup)
+        self.assertFalse(c_cli.allow_i210_ethernet)
+
+    def test_full_imac142_build_with_opt_out_toggles_passes_ocvalidate(self):
+        from opencore_legacy_patcher.efi_builder import build
+
+        with tempfile.TemporaryDirectory() as tmp:
+            c = constants.Constants()
+            c.current_path = Path(tmp)
+            c.custom_model = "iMac14,2"
+            c.validate = True
+            c.allow_brcm_fixup = False
+            c.allow_i210_ethernet = False
+            c.minimal_logging = True
+            c.serial_settings = "Minimal"
+            c.computer = types.SimpleNamespace(
+                real_model="iMac14,2",
+                gpus=[],
+                wifi=None,
+                ethernet=[],
+                storage=[],
+                usb_controllers=[],
+            )
+            with mock.patch("opencore_legacy_patcher.efi_builder.build.utilities.cls"):
+                build.BuildOpenCore("iMac14,2", c)
+            config = plistlib.loads(c.plist_path.read_bytes())
+
+            kext_bundles = {k["BundlePath"] for k in config["Kernel"]["Add"]}
+            self.assertNotIn("AirportBrcmFixup.kext", kext_bundles)
+            self.assertNotIn("CatalinaIntelI210Ethernet.kext", kext_bundles)
+            self.assertFalse((c.kexts_path / "AirportBrcmFixup.kext").exists())
+            self.assertFalse((c.kexts_path / "CatalinaIntelI210Ethernet.kext").exists())
+            self.assertFalse(config["Misc"]["Debug"]["AppleDebug"])
+            self.assertFalse(config["Misc"]["Debug"]["ApplePanic"])
+            self.assertEqual(config["Misc"]["Debug"]["Target"], 0)
+            boot_args = config["NVRAM"]["Add"]["7C436110-AB2A-4BBB-A880-FE41995C9F82"]["boot-args"].split()
+            self.assertNotIn("keepsyms=1", boot_args)
+            self.assertIn("debug=0x100", boot_args)
+
+            if sys.platform == "darwin" and c.ocvalidate_path.exists():
+                proc = subprocess.run(
+                    [str(c.ocvalidate_path), str(c.plist_path)],
+                    stdout=subprocess.PIPE,
+                    stderr=subprocess.STDOUT,
+                    text=True,
+                )
+                self.assertEqual(proc.returncode, 0, proc.stdout)
 
 
 if __name__ == "__main__":

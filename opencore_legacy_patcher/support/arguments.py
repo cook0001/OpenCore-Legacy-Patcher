@@ -401,6 +401,10 @@ If you plan to create the USB for another machine, please select the "Change Mod
             logging.info("- Set kext DEBUG configuration")
             self.constants.kext_debug = True
 
+        if getattr(self.args, "minimal_logging", False):
+            logging.info("- Set minimal logging configuration")
+            self.constants.minimal_logging = True
+
         if self.args.hide_picker:
             logging.info("- Set HidePicker configuration")
             self.constants.showpicker = False
@@ -432,6 +436,14 @@ If you plan to create the USB for another machine, please select the "Change Mod
         if self.args.wlan:
             logging.info("- Set Wake on WLAN configuration")
             self.constants.enable_wake_on_wlan = True
+
+        if getattr(self.args, "no_brcm_fixup", False):
+            logging.info("- Disabling AirportBrcmFixup and country code override")
+            self.constants.allow_brcm_fixup = False
+
+        if getattr(self.args, "no_i210_ethernet", False):
+            logging.info("- Disabling CatalinaIntelI210Ethernet")
+            self.constants.allow_i210_ethernet = False
 
         if self.args.disable_tb:
             logging.info("- Set Disable Thunderbolt configuration")
