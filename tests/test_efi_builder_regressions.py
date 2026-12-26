@@ -757,6 +757,31 @@ class EfiBuilderRegressionTests(unittest.TestCase):
             self.assertTrue(utilities.check_coretrust_anchor_loaded("dev.patchcraft.root-ca"))
             self.assertFalse(utilities.check_coretrust_anchor_loaded("dev.other.root-ca"))
 
+        for entry in (
+            {
+                "CFBundleIdentifier": "org.legacymackexts.CoreTrustAnchor",
+                "LoadedAnchors": ["dev.patchcraft.root-ca"],
+                "CoreTrustHooked": False,
+            },
+            {
+                "CFBundleIdentifier": "org.legacymackexts.CoreTrustAnchor",
+                "LoadedAnchors": ["dev.patchcraft.root-ca"],
+            },
+            {
+                "CFBundleIdentifier": "org.legacymackexts.CoreTrustAnchor",
+                "LoadedAnchors": ["dev.patchcraft.root-ca"],
+                "CoreTrustHooked": 1,
+            },
+            {
+                "CFBundleIdentifier": "org.legacymackexts.CoreTrustAnchor",
+                "LoadedAnchors": ["dev.patchcraft.root-ca"],
+                "CoreTrustHooked": "true",
+            },
+        ):
+            fake_unhooked = types.SimpleNamespace(returncode=0, stdout=plistlib.dumps([entry]))
+            with mock.patch("opencore_legacy_patcher.support.utilities.subprocess.run", return_value=fake_unhooked):
+                self.assertFalse(utilities.check_coretrust_anchor_loaded("dev.patchcraft.root-ca"))
+
         with mock.patch("opencore_legacy_patcher.support.utilities.subprocess.run", return_value=fake_empty):
             self.assertFalse(utilities.check_coretrust_anchor_loaded("dev.patchcraft.root-ca"))
 
