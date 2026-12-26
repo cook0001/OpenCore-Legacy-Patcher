@@ -17,7 +17,7 @@ class Constants:
         # Patcher Versioning
         self.patcher_version:                 str = "3.0.0"  # OpenCore-Legacy-Patcher
         self.ocpbp_version:                   str = "0.0.1"  # OpenCore Post-Boot Patcher
-        self.patcher_support_pkg_version:     str = "0.0.2"  # PatcherSupportPkg
+        self.patcher_support_pkg_version:     str = "0.0.4"  # PatcherSupportPkg
         self.copyright_date:                  str = "Copyright © 2020-2026 Dortania and OpenCore Legacy Patcher contributors; Fork © 2026 Daniel Cook"
         self.patcher_name:                    str = "OpenCore Legacy Patcher"
 
@@ -126,6 +126,7 @@ class Constants:
         self.coretrust_anchor_compatibility_version: str = "0.1.0"  # Minimum CoreTrustAnchor version required
         self.patchcraft_anchor_version:              str = "0.1.0"  # PatchCraftAnchor
         self.patchcraft_anchor_id:                   str = "dev.patchcraft.root-ca"
+        self.anglemetalfixup_version:                str = "0.1.1"  # AngleMetalFixup (ANGLE Metal browser SMBIOS gating)
 
         ## Syncretic
         ## https://forums.macrumors.com/members/syncretic.1173816/
@@ -673,6 +674,10 @@ class Constants:
         return self.payload_kexts_path / Path(f"Misc/PatchCraftAnchor-v{self.patchcraft_anchor_version}.zip")
 
     @property
+    def anglemetalfixup_path(self):
+        return self.payload_kexts_path / Path(f"Misc/AngleMetalFixup-v{self.anglemetalfixup_version}-{self.kext_variant}.zip")
+
+    @property
     def innie_path(self):
         return self.payload_kexts_path / Path(f"Misc/Innie-v{self.innie_version}-{self.kext_variant}.zip")
 
@@ -841,6 +846,10 @@ class Constants:
     @property
     def gcn31001_compat_dylib_path(self):
         return self.payload_path / Path("Tools/GCN31001Compat.dylib")
+
+    @property
+    def angle_metal_compat_dylib_path(self):
+        return self.payload_path / Path("Tools/libAngleMetalCompat.dylib")
 
     # Icons
     @property
