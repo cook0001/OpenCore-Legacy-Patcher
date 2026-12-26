@@ -210,6 +210,26 @@ class GenerateApplication:
             dst_ocpbp.unlink()
 
 
+    def _refresh_adhoc_signature(self) -> None:
+        """
+        Re-seal the outer app bundle ad-hoc after post-PyInstaller Info.plist
+        and resource mutations so unsigned builds pass codesign --verify cleanly.
+        Developer ID signing in SignAndNotarize replaces this seal when enabled.
+        """
+        print("Refreshing ad-hoc bundle signature")
+        subprocess_wrapper.run_and_verify(
+            [
+                "/usr/bin/codesign",
+                "--force",
+                "--sign", "-",
+                "--identifier", "com.dortania.opencore-legacy-patcher",
+                str(self._application_output),
+            ],
+            stdout=subprocess.PIPE,
+            stderr=subprocess.PIPE,
+        )
+
+
     def generate(self) -> None:
         """
         Generate OpenCore-Patcher.app
@@ -222,6 +242,7 @@ class GenerateApplication:
         self._patch_sdk_version() if not self._git_branch or not self._git_branch.startswith('refs/tags') else None
         self._embed_git_data()
         self._embed_resources()
+        self._refresh_adhoc_signature()
 
 
 class GenerateHeadlessApplication:
@@ -285,6 +306,17 @@ class GenerateHeadlessApplication:
 
         return target
 
+    def _refresh_adhoc_signature(self) -> None:
+        if not self._binary_output.is_file():
+            return
+        print("Refreshing ad-hoc signature (ocpbp)")
+        subprocess_wrapper.run_and_verify(
+            ["/usr/bin/codesign", "--force", "--sign", "-", str(self._binary_output)],
+            stdout=subprocess.PIPE,
+            stderr=subprocess.PIPE,
+        )
+
     def generate(self) -> None:
         self._generate_binary()
         self._patch_load_command()
+        self._refresh_adhoc_signature()
