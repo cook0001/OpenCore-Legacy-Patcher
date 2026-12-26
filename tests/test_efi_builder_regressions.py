@@ -259,7 +259,7 @@ class EfiBuilderRegressionTests(unittest.TestCase):
     def test_angle_metal_fixup_payloads_present(self):
         c = constants.Constants()
         self.assertEqual(c.restrictevents_version, "1.1.7")
-        self.assertEqual(c.anglemetalfixup_version, "0.1.0")
+        self.assertEqual(c.anglemetalfixup_version, "0.1.1")
         self.assertTrue(c.angle_metal_compat_dylib_path.is_file(), f"Missing {c.angle_metal_compat_dylib_path}")
         for variant in ("RELEASE", "DEBUG"):
             c.kext_variant = variant
@@ -803,7 +803,7 @@ class EfiBuilderRegressionTests(unittest.TestCase):
                 pcie_webcam=False,
             )
 
-            self.assertEqual(c.patcher_support_pkg_version, "0.0.3")
+            self.assertEqual(c.patcher_support_pkg_version, "0.0.4")
             self.assertEqual(c.t1_key_store_tahoe_version, "1.3.0")
             self.assertEqual(c.legacy_wifi_compat_version, "1.0.0")
             self.assertEqual(c.ioskywalk_version, "1.2.1")

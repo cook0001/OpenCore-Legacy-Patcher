@@ -17,7 +17,7 @@ class Constants:
         # Patcher Versioning
         self.patcher_version:                 str = "3.0.0"  # OpenCore-Legacy-Patcher
         self.ocpbp_version:                   str = "0.0.1"  # OpenCore Post-Boot Patcher
-        self.patcher_support_pkg_version:     str = "0.0.3"  # PatcherSupportPkg
+        self.patcher_support_pkg_version:     str = "0.0.4"  # PatcherSupportPkg
         self.copyright_date:                  str = "Copyright © 2020-2026 Dortania and OpenCore Legacy Patcher contributors; Fork © 2026 Daniel Cook"
         self.patcher_name:                    str = "OpenCore Legacy Patcher"
 
@@ -126,7 +126,7 @@ class Constants:
         self.coretrust_anchor_compatibility_version: str = "0.1.0"  # Minimum CoreTrustAnchor version required
         self.patchcraft_anchor_version:              str = "0.1.0"  # PatchCraftAnchor
         self.patchcraft_anchor_id:                   str = "dev.patchcraft.root-ca"
-        self.anglemetalfixup_version:                str = "0.1.0"  # AngleMetalFixup (ANGLE Metal browser SMBIOS gating)
+        self.anglemetalfixup_version:                str = "0.1.1"  # AngleMetalFixup (ANGLE Metal browser SMBIOS gating)
 
         ## Syncretic
         ## https://forums.macrumors.com/members/syncretic.1173816/
