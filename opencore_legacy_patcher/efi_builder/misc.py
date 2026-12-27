@@ -333,20 +333,25 @@ xw
         """
         MacPro6,1 Fresco Logic FL1100 (XHC1) stability handler.
 
-        Disables ASPM L0s/L1 on the PLX PEX8723 downstream port (BR13@1) and
-        FL1100 endpoint (XHC1@0), skips rematch hardware resets on child detach,
-        and disables xHCI runtime D3 so FL1100 does not drop off PCIe (0xFFFF)
-        into IOPCIDeviceDeadOnRestore.
+        Disables ASPM L0s/L1 across the full PEG0@1 -> BR00@0 (PLX PEX8723
+        upstream) -> BR13@1 (PLX downstream) -> XHC1@0 (FL1100) chain, skips
+        rematch hardware resets on child detach, and disables xHCI runtime D3
+        so the PLX switch port and FL1100 do not drop off PCIe (0xFFFF) into
+        IOPCIDeviceDeadOnRestore.
         """
 
         logging.info("- Applying MacPro6,1 FL1100 USB 3.0 link and power quirks")
-        br13_path = "PciRoot(0x0)/Pci(0x1,0x0)/Pci(0x0,0x0)/Pci(0x1,0x0)"
+        peg0_path = "PciRoot(0x0)/Pci(0x1,0x0)"
+        br00_path = f"{peg0_path}/Pci(0x0,0x0)"
+        br13_path = f"{br00_path}/Pci(0x1,0x0)"
         xhc1_path = f"{br13_path}/Pci(0x0,0x0)"
 
         add_props = self.config["DeviceProperties"]["Add"]
-        add_props.setdefault(br13_path, {})["pci-aspm-default"] = binascii.unhexlify("00000000")
+        aspm_disable = binascii.unhexlify("00000000")
+        for path in (peg0_path, br00_path, br13_path):
+            add_props.setdefault(path, {})["pci-aspm-default"] = aspm_disable
         add_props.setdefault(xhc1_path, {}).update({
-            "pci-aspm-default": binascii.unhexlify("00000000"),
+            "pci-aspm-default": aspm_disable,
             "pci-skip-rematch-reset": binascii.unhexlify("01000000"),
         })
 

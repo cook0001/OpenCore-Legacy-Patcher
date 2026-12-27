@@ -560,7 +560,9 @@ class EfiBuilderRegressionTests(unittest.TestCase):
             self.assertEqual(binary[0x61E76:0x61E7C], bytes.fromhex("0f848b000000"))
 
     def test_macpro61_fl1100_usb_quirks_and_device_mapper_override(self):
-        br13_path = "PciRoot(0x0)/Pci(0x1,0x0)/Pci(0x0,0x0)/Pci(0x1,0x0)"
+        peg0_path = "PciRoot(0x0)/Pci(0x1,0x0)"
+        br00_path = f"{peg0_path}/Pci(0x0,0x0)"
+        br13_path = f"{br00_path}/Pci(0x1,0x0)"
         xhc1_path = f"{br13_path}/Pci(0x0,0x0)"
 
         with tempfile.TemporaryDirectory() as tmp:
@@ -571,12 +573,21 @@ class EfiBuilderRegressionTests(unittest.TestCase):
                 trackpad_type="",
                 pcie_webcam=False,
             )
+            config["DeviceProperties"]["Add"][br00_path] = {"existing-prop": b"\xbb"}
             config["DeviceProperties"]["Add"][xhc1_path] = {"custom-prop": b"\xaa"}
             config["NVRAM"]["Add"]["7C436110-AB2A-4BBB-A880-FE41995C9F82"]["boot-args"] = "keepsyms=1"
 
             misc.BuildMiscellaneous("MacPro6,1", c, config)
 
-            # DeviceProperties on BR13@1 and XHC1@0 preserve existing keys
+            # DeviceProperties across PEG0@1 -> BR00@0 -> BR13@1 -> XHC1@0 preserve existing keys
+            self.assertEqual(config["DeviceProperties"]["Add"][peg0_path], {"pci-aspm-default": b"\x00\x00\x00\x00"})
+            self.assertEqual(
+                config["DeviceProperties"]["Add"][br00_path],
+                {
+                    "existing-prop": b"\xbb",
+                    "pci-aspm-default": b"\x00\x00\x00\x00",
+                },
+            )
             self.assertEqual(config["DeviceProperties"]["Add"][br13_path], {"pci-aspm-default": b"\x00\x00\x00\x00"})
             self.assertEqual(
                 config["DeviceProperties"]["Add"][xhc1_path],
@@ -639,6 +650,8 @@ class EfiBuilderRegressionTests(unittest.TestCase):
                     pcie_webcam=False,
                 )
                 misc.BuildMiscellaneous("iMac15,1", c2, config2)
+                self.assertNotIn(peg0_path, config2["DeviceProperties"]["Add"])
+                self.assertNotIn(br00_path, config2["DeviceProperties"]["Add"])
                 self.assertNotIn(br13_path, config2["DeviceProperties"]["Add"])
                 self.assertNotIn(xhc1_path, config2["DeviceProperties"]["Add"])
                 self.assertNotIn(
