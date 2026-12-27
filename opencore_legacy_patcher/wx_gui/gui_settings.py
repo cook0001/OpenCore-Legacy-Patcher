@@ -45,7 +45,7 @@ class SettingsPanel(wx.Panel):
 
     _RESETTABLE_CONSTANTS = (
         "allow_oc_everywhere", "ignore_updates", "should_nuke_kdks", "custom_model",
-        "opencore_debug", "boot_efi", "showpicker", "nvram_write", "oc_timeout",
+        "opencore_debug", "minimal_logging", "boot_efi", "showpicker", "nvram_write", "oc_timeout",
         "kext_debug", "kext_variant", "verbose_debug", "serial_settings",
         "override_smbios", "allow_native_spoofs", "custom_serial_number",
         "custom_board_serial_number", "fu_status", "fu_arguments", "sip_status",
@@ -53,7 +53,7 @@ class SettingsPanel(wx.Panel):
         "firewire_boot", "nvme_boot", "xhci_boot", "allow_ts2_accel",
         "drm_support", "force_nv_web", "force_output_support", "amd_gop_injection",
         "nvidia_kepler_gop_injection", "metal_build", "imac_vendor", "imac_model",
-        "disallow_cpufriend", "enable_wake_on_wlan", "disable_tb", "dGPU_switch",
+        "disallow_cpufriend", "enable_wake_on_wlan", "allow_brcm_fixup", "allow_i210_ethernet", "disable_tb", "dGPU_switch",
         "force_surplus", "force_latest_psp", "disable_fw_throttle",
         "software_demux", "force_vmm", "disable_connectdrivers", "set_vmm_cpuid",
         "disable_mediaanalysisd", "set_alc_usage", "allow_3rd_party_drives",
@@ -374,6 +374,12 @@ class SettingsPanel(wx.Panel):
                     "variable": "opencore_debug",
                     "description": ["Use DEBUG OpenCore binary and enable additional OpenCore logging."],
                 },
+                "Minimal Logging": {
+                    "type": "checkbox",
+                    "value": self.constants.minimal_logging,
+                    "variable": "minimal_logging",
+                    "description": ["Disable AppleDebug, ApplePanic, OpenCore log Target, and keepsyms=1."],
+                },
             },
             "Hardware & SMBIOS": {
                 "Model Spoofing": {"type": "title"},
@@ -436,6 +442,18 @@ class SettingsPanel(wx.Panel):
                     "value": self.constants.enable_wake_on_wlan,
                     "variable": "enable_wake_on_wlan",
                     "description": ["Only applies to BCM943224, 331, 360 and 3602 chipsets."],
+                },
+                "Allow AirportBrcmFixup": {
+                    "type": "checkbox",
+                    "value": self.constants.allow_brcm_fixup,
+                    "variable": "allow_brcm_fixup",
+                    "description": ["Enable AirportBrcmFixup and country override for native BCM4360/43602 Wi-Fi."],
+                },
+                "Intel I210 Ethernet": {
+                    "type": "checkbox",
+                    "value": self.constants.allow_i210_ethernet,
+                    "variable": "allow_i210_ethernet",
+                    "description": ["Include CatalinaIntelI210Ethernet.kext for Thunderbolt/PCIe Intel I210 adapters."],
                 },
                 "Disable Thunderbolt": {
                     "type": "checkbox",

@@ -85,6 +85,10 @@ class LegacyAudio(BaseHardware):
         return HardwareVariant.MISCELLANEOUS
 
 
+    def requires_kernel_debug_kit(self) -> bool:
+        return self._xnu_major >= os_data.tahoe.value
+
+
     def _missing_gop_patches(self) -> dict:
         """
         Patches for graphics cards with missing GOP (ie. breaking AppleALC functionality)
