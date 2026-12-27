@@ -92,7 +92,7 @@ class HardwarePatchsetValidation(StrEnum):
     NVDA_DRV_MISSING              = "Validation: nvda_drv(_vrl) variable missing"
     PATCHING_NOT_POSSIBLE         = "Validation: Patching not possible"
     UNPATCHING_NOT_POSSIBLE       = "Validation: Unpatching not possible"
-    REPATCHING_NOT_SUPPORTED      = "Validation: Revert first to update or reinstall OCLP patches"
+    REPATCHING_NOT_SUPPORTED      = "Validation: Older conflicting patches detected, revert patches and reboot first"
 
 
 class HardwarePatchsetDetection:

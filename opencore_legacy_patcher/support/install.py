@@ -220,7 +220,7 @@ class disk_installation:
                         mount_path / Path("System/Library/CoreServices/.disk_label"),
                         mount_path / Path("System/Library/CoreServices/.disk_label_2x"),
                     ],
-                    check=True,
+                    check=False,
                 )
 
             logging.info("Cleaning install location")
