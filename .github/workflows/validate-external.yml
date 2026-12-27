@@ -38,10 +38,14 @@ jobs:
       - name: Compile-check source and tests
         run: python3 -m compileall -q opencore_legacy_patcher tests
 
-  build:
-    name: Validate (macOS)
+  build-arm64:
+    name: Validate (macOS arm64)
     runs-on: macos-15
-    steps:
+    continue-on-error: true
+    outputs: &validate-outputs
+      ran: ${{ steps.ran.outputs.ran }}
+      passed: ${{ steps.passed.outputs.passed }}
+    steps: &validate-steps
       - uses: actions/checkout@v7
       - name: Install Python
         uses: actions/setup-python@v7
@@ -56,3 +60,31 @@ jobs:
         run: python3 OpenCore-Patcher-GUI.command --validate
       - name: Validate Headless ocpbp CLI Entry
         run: python3 ocpbp_cli.py --validate
+      - name: Mark as passed
+        id: passed
+        run: echo "passed=true" >> "$GITHUB_OUTPUT"
+      - name: Mark as run
+        id: ran
+        if: always()
+        run: echo "ran=true" >> "$GITHUB_OUTPUT"
+
+  build-intel:
+    name: Validate (macOS Intel fallback)
+    needs: build-arm64
+    if: "!cancelled() && needs.build-arm64.result != 'skipped' && needs.build-arm64.outputs.ran != 'true'"
+    runs-on: macos-15-intel
+    outputs: *validate-outputs
+    steps: *validate-steps
+
+  build:
+    name: Validate (macOS)
+    needs: [build-arm64, build-intel]
+    if: "!cancelled() && needs.build-arm64.result != 'skipped'"
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    steps:
+      - name: Verify macOS validation passed
+        if: needs.build-arm64.outputs.passed != 'true' && needs.build-intel.outputs.passed != 'true'
+        run: |
+          echo "::error::macOS validation failed or could not acquire a hosted runner"
+          exit 1

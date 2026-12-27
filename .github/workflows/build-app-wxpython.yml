@@ -19,23 +19,28 @@ concurrency:
   cancel-in-progress: ${{ github.event_name == 'pull_request' }}
 
 jobs:
-  build-app-wxpython:
-    name: Build Standard & OCPBP Universal2
+  build-app-wxpython-arm64:
+    name: Build Standard & OCPBP Universal2 (arm64)
     if: github.event_name != 'release' || (!startsWith(github.ref_name, 'diagnostics-') && !startsWith(github.ref_name, '2018-volunteer-kit'))
     runs-on: macos-15
-    permissions:
+    continue-on-error: true
+    permissions: &build-permissions
       contents: write
       id-token: write
       attestations: write
 
-    env:
+    env: &build-env
       ORG_MAC_DEVELOPER_ID_APPLICATION_IDENTITY: ${{ secrets.ORG_MAC_DEVELOPER_ID_APPLICATION_IDENTITY }}
       ORG_MAC_DEVELOPER_ID_INSTALLER_IDENTITY: ${{ secrets.ORG_MAC_DEVELOPER_ID_INSTALLER_IDENTITY }}
       ORG_MAC_NOTARIZATION_TEAM_ID: ${{ secrets.ORG_MAC_NOTARIZATION_TEAM_ID }}
       ORG_MAC_NOTARIZATION_APPLE_ID: ${{ secrets.ORG_MAC_NOTARIZATION_APPLE_ID }}
       ORG_MAC_NOTARIZATION_PASSWORD: ${{ secrets.ORG_MAC_NOTARIZATION_PASSWORD }}
 
-    steps:
+    outputs: &build-outputs
+      ran: ${{ steps.ran.outputs.ran }}
+      passed: ${{ steps.passed.outputs.passed }}
+
+    steps: &build-steps
       - uses: actions/checkout@v7
 
       - name: Install Universal2 Python 3.11
@@ -281,9 +286,42 @@ jobs:
             release_artifacts/SHA256SUMS.txt \
             --clobber
 
+      - name: Mark as passed
+        id: passed
+        run: echo "passed=true" >> "$GITHUB_OUTPUT"
+
       - name: Clean Up Temporary Signing Keychain
         if: always()
         run: |
           if [ -f "$RUNNER_TEMP/oclp-signing.keychain-db" ]; then
             security delete-keychain "$RUNNER_TEMP/oclp-signing.keychain-db" || true
           fi
+
+      - name: Mark as run
+        id: ran
+        if: always()
+        run: echo "ran=true" >> "$GITHUB_OUTPUT"
+
+  build-app-wxpython-intel:
+    name: Build Standard & OCPBP Universal2 (Intel fallback)
+    needs: build-app-wxpython-arm64
+    if: "!cancelled() && needs.build-app-wxpython-arm64.result != 'skipped' && needs.build-app-wxpython-arm64.outputs.ran != 'true'"
+    runs-on: macos-15-intel
+    permissions: *build-permissions
+    env: *build-env
+    outputs: *build-outputs
+    steps: *build-steps
+
+  build-app-wxpython:
+    name: Build Standard & OCPBP Universal2
+    needs: [build-app-wxpython-arm64, build-app-wxpython-intel]
+    if: "!cancelled() && needs.build-app-wxpython-arm64.result != 'skipped'"
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    permissions: {}
+    steps:
+      - name: Verify macOS build passed
+        if: needs.build-app-wxpython-arm64.outputs.passed != 'true' && needs.build-app-wxpython-intel.outputs.passed != 'true'
+        run: |
+          echo "::error::macOS build failed or could not acquire a hosted runner"
+          exit 1
