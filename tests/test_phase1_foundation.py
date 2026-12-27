@@ -100,10 +100,12 @@ class RepoConstantsAndUpdatesTests(unittest.TestCase):
             c.url_patcher_support_pkg,
             "https://github.com/cook0001/PatcherSupportPkg/releases/download/",
         )
-        self.assertEqual(c.patcher_support_pkg_version, "0.0.2")
+        self.assertEqual(c.patcher_support_pkg_version, "0.0.4")
         self.assertTrue(c.uses_patchcraft_support_pkg)
         self.assertTrue(c.coretrust_anchor_path.is_file())
         self.assertTrue(c.patchcraft_anchor_path.is_file())
+        self.assertTrue(c.anglemetalfixup_path.is_file())
+        self.assertTrue(c.angle_metal_compat_dylib_path.is_file())
 
     def test_updates_selects_variant_specific_package_asset(self) -> None:
         release_payload = {

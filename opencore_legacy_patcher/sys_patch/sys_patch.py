@@ -647,6 +647,7 @@ class PatchSysVolume:
 
         source_files_path = str(self.constants.payload_local_binaries_root_path)
         required_patches = self._preflight_checks(required_patches, source_files_path)
+        angle_mac1_drivers = self._extract_angle_mac1_driver_versions(required_patches)
         helpers = sys_patch_helpers.SysPatchHelpers(self.constants)
 
         for patch in required_patches:
@@ -737,7 +738,28 @@ class PatchSysVolume:
         if "Intel Broadwell" in required_patches or "Metal 3802 Common" in required_patches:
             helpers.clear_graphics_caches(target_data_mount=target_data_mount)
 
+        if angle_mac1_drivers:
+            if helpers.install_angle_metal_compat_dylib(self.mount_location, source_files_path=source_files_path):
+                self._userspace_adhoc_patched = True
+
         self._write_patchset(required_patches)
+
+
+    @staticmethod
+    def _extract_angle_mac1_driver_versions(required_patches: dict) -> dict[str, str]:
+        versions: dict[str, str] = {}
+        for patch_key, bundle_name, _, _ in sys_patch_helpers.SysPatchHelpers.ANGLE_MAC1_DRIVER_TARGETS:
+            if patch_key not in required_patches:
+                continue
+            bundle_version = (
+                required_patches[patch_key]
+                .get(PatchType.OVERWRITE_SYSTEM_VOLUME, {})
+                .get("/System/Library/Extensions", {})
+                .get(bundle_name)
+            )
+            if bundle_version:
+                versions[bundle_name] = bundle_version
+        return versions
 
 
     def _resolve_metallib_support_pkg(self) -> str:
@@ -902,6 +924,17 @@ class PatchSysVolume:
                         bundle_version=shared_ver,
                     ):
                         self._userspace_adhoc_patched = True
+
+        # Weakly link MTLGPUFamilyMac1 Metal drivers against libAngleMetalCompat.dylib
+        angle_mac1_drivers = self._extract_angle_mac1_driver_versions(required_patches)
+        if angle_mac1_drivers:
+            angle_helpers = sys_patch_helpers.SysPatchHelpers(self.constants)
+            linked_angle = angle_helpers.angle_metal_compat_link_drivers(
+                source_files_path,
+                angle_mac1_drivers,
+            )
+            if linked_angle or angle_helpers.angle_metal_compat_has_adhoc_drivers(source_files_path, angle_mac1_drivers):
+                self._userspace_adhoc_patched = True
 
         # Update 12.7.6-GCN-Extended-25 GCN31001Compat.dylib for Tahoe texture/render-pass descriptor layouts
         if self._target_os >= os_data.os_data.tahoe and "AMD Legacy GCN Extended" in required_patches:

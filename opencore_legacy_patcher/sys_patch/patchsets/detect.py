@@ -347,6 +347,7 @@ class HardwarePatchsetDetection:
                 intel_broadwell.IntelBroadwell,
                 intel_haswell.IntelHaswell,
                 intel_ivy_bridge.IntelIvyBridge,
+                nvidia_kepler.NvidiaKepler,
             )):
                 return True
             if self._xnu_major >= os_data.tahoe.value:

@@ -98,15 +98,21 @@ class Phase5PackagingAndCITests(unittest.TestCase):
                 dist_dir.mkdir()
                 fake_ocpbp = dist_dir / "ocpbp"
 
-                def _fake_pyinstaller(cmd, **kw):
-                    self.assertIn("./OpenCore-Post-Boot-Patcher.spec", cmd)
-                    fake_ocpbp.write_bytes(b"\xcf\xfa\xed\xfe\x00\x0D\x0A\x00rest")
+                headless_cmds = []
+
+                def _fake_headless_cmd(cmd, **kw):
+                    headless_cmds.append(cmd)
+                    if "./OpenCore-Post-Boot-Patcher.spec" in cmd:
+                        fake_ocpbp.write_bytes(b"\xcf\xfa\xed\xfe\x00\x0D\x0A\x00rest")
                     return types.SimpleNamespace(returncode=0)
 
-                with mock.patch("ci_tooling.build_modules.application.subprocess_wrapper.run_and_verify", side_effect=_fake_pyinstaller):
+                with mock.patch("ci_tooling.build_modules.application.subprocess_wrapper.run_and_verify", side_effect=_fake_headless_cmd):
                     application.GenerateHeadlessApplication().generate()
 
                 self.assertIn(b"\x00\x0A\x0A\x00", fake_ocpbp.read_bytes())
+                self.assertEqual(len(headless_cmds), 2)
+                self.assertIn("./OpenCore-Post-Boot-Patcher.spec", headless_cmds[0])
+                self.assertEqual(headless_cmds[1][:4], ["/usr/bin/codesign", "--force", "--sign", "-"])
 
                 Path("payloads/Icon/AppIcons").mkdir(parents=True)
                 Path("payloads/Icon/AppIcons/OC-Patcher.icns").write_bytes(b"icns")
@@ -866,6 +872,11 @@ class Phase5PackagingAndCITests(unittest.TestCase):
             "if: github.event_name == 'release' && github.event.action == 'published'",
             release_yml,
         )
+        self.assertIn(
+            "skipping GitHub Release asset upload so unsigned artifacts are never published",
+            release_yml,
+        )
+        self.assertNotIn("EXISTING_ASSETS", release_yml)
 
     def test_dmg_compat_rewraps_aes_keyblob_to_3des_and_is_idempotent(self):
         import hashlib

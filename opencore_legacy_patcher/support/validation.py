@@ -274,6 +274,42 @@ class PatcherValidation:
                 bundle_version="11.7.10",
             )
 
+            logging.info("Validating ANGLE Metal compatibility driver linker")
+            if not self.constants.angle_metal_compat_dylib_path.is_file():
+                raise Exception(f"Missing {self.constants.angle_metal_compat_dylib_path}")
+            is_signed_psp = Path(self.constants.payload_local_binaries_root_path / ".signed").exists()
+            if self.constants.uses_patchcraft_support_pkg:
+                staged_angle_dylib = (
+                    Path(self.constants.payload_local_binaries_root_path)
+                    / sys_patch_helpers.SysPatchHelpers.ANGLE_METAL_COMPAT_PSP_RELPATH
+                )
+                if not staged_angle_dylib.is_file():
+                    raise Exception(f"Missing staged ANGLE Metal compatibility library at {staged_angle_dylib}")
+                if is_signed_psp and sys_patch_helpers.SysPatchHelpers._macho_is_adhoc_signed(staged_angle_dylib):
+                    raise Exception(f"Staged ANGLE Metal compatibility library is ad-hoc signed: {staged_angle_dylib}")
+                self.active_patchset_files.append(staged_angle_dylib)
+            angle_helpers = sys_patch_helpers.SysPatchHelpers(self.constants)
+            for bundle_name, versions in (
+                ("AppleIntelHD4000GraphicsMTLDriver.bundle", ("11.7.10-3802-21", "11.7.10-3802", "11.7.10-3802-24")),
+                ("AppleIntelHD5000GraphicsMTLDriver.bundle", ("12.7.6-3802", "12.7.6-3802-24")),
+                ("AppleIntelBDWGraphicsMTLDriver.bundle",    ("12.7.6-31001", "12.7.6-31001-24", "12.7.6-31001-25")),
+                ("GeForceMTLDriver.bundle",                  ("12.0 Beta 6", "12.0 Beta 6-21", "12.0 Beta 6-3802", "12.0 Beta 6-3802-24", "12.0 Beta 6-3802-25")),
+            ):
+                for version in versions:
+                    driver_map = {bundle_name: version}
+                    linked = angle_helpers.angle_metal_compat_link_drivers(
+                        self.constants.payload_local_binaries_root_path,
+                        driver_map,
+                    )
+                    if self.constants.uses_patchcraft_support_pkg:
+                        if linked:
+                            raise Exception(f"PatchCraft PatcherSupportPkg driver was not pre-linked: {bundle_name} ({version})")
+                        if is_signed_psp and angle_helpers.angle_metal_compat_has_adhoc_drivers(
+                            self.constants.payload_local_binaries_root_path,
+                            driver_map,
+                        ):
+                            raise Exception(f"PatchCraft PatcherSupportPkg driver is ad-hoc signed: {bundle_name} ({version})")
+
             logging.info("Validating AMD GCN Tahoe GCN31001Compat patcher")
             sys_patch_helpers.SysPatchHelpers(self.constants).amd_gcn_tahoe_compat_patch(self.constants.payload_local_binaries_root_path)
 
