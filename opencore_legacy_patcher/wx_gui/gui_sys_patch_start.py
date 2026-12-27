@@ -39,6 +39,10 @@ class SysPatchStartPanel(wx.Panel):
         self.action = action
         self.active_step: wx.Panel = None
         self._pending_update_requires_reboot = False
+        self._relocated_kexts: list[str] = []
+        self._failure_reason: str = ""
+        self._restart_unsafe: bool = False
+        self._rollback_performed: bool = False
 
         self.sizer = wx.BoxSizer(wx.VERTICAL)
         self.SetSizer(self.sizer)
@@ -282,6 +286,10 @@ class SysPatchStartPanel(wx.Panel):
     def start_root_patching(self) -> None:
         logging.info("Starting root patching")
         self._pending_update_requires_reboot = False
+        self._relocated_kexts = []
+        self._failure_reason = ""
+        self._restart_unsafe = False
+        self._rollback_performed = False
         self.app.set_busy(True, "root patching")
         try:
             while gui_support.PayloadMount(self.constants, self.app).is_unpack_finished() is False:
@@ -315,6 +323,7 @@ class SysPatchStartPanel(wx.Panel):
 
             def _worker():
                 with gui_support.capture_logs(log_panel.text_box):
+                    patcher = None
                     try:
                         patcher = sys_patch.PatchSysVolume(
                             self.constants.computer.real_model,
@@ -323,10 +332,16 @@ class SysPatchStartPanel(wx.Panel):
                             pending_update_prompt=self._prompt_clear_pending_update,
                         )
                         patcher.start_patch()
-                        self._pending_update_requires_reboot = patcher.pending_update_requires_reboot
                     except Exception:
                         logging.error("An internal error occurred while running the Root Patcher:\n")
                         logging.error(traceback.format_exc())
+                    finally:
+                        if patcher is not None:
+                            self._pending_update_requires_reboot = patcher.pending_update_requires_reboot
+                            self._relocated_kexts = list(getattr(patcher, "relocated_kexts", []))
+                            self._failure_reason = str(getattr(patcher, "failure_reason", "") or "")
+                            self._restart_unsafe = bool(getattr(patcher, "restart_unsafe", False))
+                            self._rollback_performed = bool(getattr(patcher, "rollback_performed", False))
 
             thread = threading.Thread(target=_worker)
             thread.start()
@@ -339,6 +354,11 @@ class SysPatchStartPanel(wx.Panel):
 
     def revert_root_patching(self) -> None:
         logging.info("Reverting root patches")
+        self._pending_update_requires_reboot = False
+        self._relocated_kexts = []
+        self._failure_reason = ""
+        self._restart_unsafe = False
+        self._rollback_performed = False
         log_panel = gui_support.LogOutputPanel(
             self,
             title=gui_strings.SYS_PATCH["reverting_title"],
@@ -351,11 +371,19 @@ class SysPatchStartPanel(wx.Panel):
         try:
             def _worker():
                 with gui_support.capture_logs(log_panel.text_box):
+                    patcher = None
                     try:
-                        sys_patch.PatchSysVolume(self.constants.computer.real_model, self.constants, self.patches).start_unpatch()
+                        patcher = sys_patch.PatchSysVolume(self.constants.computer.real_model, self.constants, self.patches)
+                        patcher.start_unpatch()
                     except Exception:
                         logging.error("An internal error occurred while running the Root Patcher:\n")
                         logging.error(traceback.format_exc())
+                    finally:
+                        if patcher is not None:
+                            self._relocated_kexts = list(getattr(patcher, "relocated_kexts", []))
+                            self._failure_reason = str(getattr(patcher, "failure_reason", "") or "")
+                            self._restart_unsafe = bool(getattr(patcher, "restart_unsafe", False))
+                            self._rollback_performed = bool(getattr(patcher, "rollback_performed", False))
 
             thread = threading.Thread(target=_worker)
             thread.start()
@@ -366,21 +394,38 @@ class SysPatchStartPanel(wx.Panel):
         log_panel.finish()
         self._post_patch()
 
+    def _relocated_kext_notice(self) -> str:
+        if not self._relocated_kexts:
+            return ""
+        listed = ", ".join(self._relocated_kexts)
+        return f"\n\nNote: Moved incompatible legacy kext(s) to /Library/Relocated Extensions: {listed}"
+
     def _post_patch(self) -> None:
         if self.constants.root_patcher_succeeded is False:
             if self._pending_update_requires_reboot is True:
                 gui_support.RestartHost(self.app).restart(
                     message=gui_strings.SYS_PATCH["pending_update_reboot_msg"]
                 )
+            elif self._failure_reason:
+                if self._restart_unsafe:
+                    detail = f"{self._failure_reason}\n\nDo NOT restart until cleanup completes. Review the log above for details."
+                elif self._rollback_performed:
+                    detail = f"{self._failure_reason}\n\nData-volume changes were rolled back and your current system snapshot is unchanged."
+                else:
+                    detail = f"{self._failure_reason}\n\nNo new snapshot was created. Your current system snapshot is unchanged."
+                wx.MessageBox(detail, "Root Patcher Error", wx.OK | wx.ICON_ERROR, parent=self.app)
             return
 
+        relocated_note = self._relocated_kext_notice()
         if self.constants.needs_to_open_preferences is False:
-            gui_support.RestartHost(self.app).restart(message="Root Patcher finished successfully!\n\nWould you like to reboot now?")
+            gui_support.RestartHost(self.app).restart(
+                message=f"Root Patcher finished successfully!{relocated_note}\n\nWould you like to reboot now?"
+            )
             return
 
         if self.constants.detected_os >= os_data.os_data.ventura:
             gui_support.RestartHost(self.app).restart(
-                message="Root Patcher finished successfully!\nIf prompted to open System Settings to authorize new kexts, that can be ignored. Your system is ready once restarted.\n\nWould you like to reboot now?"
+                message=f"Root Patcher finished successfully!\nIf prompted to open System Settings to authorize new kexts, that can be ignored. Your system is ready once restarted.{relocated_note}\n\nWould you like to reboot now?"
             )
             return
 

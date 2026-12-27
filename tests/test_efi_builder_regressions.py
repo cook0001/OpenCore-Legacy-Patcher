@@ -677,8 +677,10 @@ class EfiBuilderRegressionTests(unittest.TestCase):
             c.custom_model = "iMac12,1"
             c.computer = types.SimpleNamespace(wifi=None)
 
-            self.assertEqual(c.airport_atheros_tahoe_version, "1.0.2")
+            self.assertEqual(c.airport_atheros_tahoe_version, "1.0.3")
+            self.assertEqual(c.io80211elcap_version, "2.0.2")
             self.assertTrue(c.airport_atheros_tahoe_path.is_file())
+            self.assertTrue(c.io80211elcap_path.is_file())
 
             wireless.BuildWirelessNetworking("iMac12,1", c, config)
 
@@ -822,7 +824,8 @@ class EfiBuilderRegressionTests(unittest.TestCase):
             self.assertEqual(c.ioskywalk_version, "1.2.1")
             self.assertEqual(c.io80211legacy_version, "1.0.1")
             self.assertEqual(c.airport_brcmnic_tahoe_version, "1.0.1")
-            self.assertEqual(c.airport_atheros_tahoe_version, "1.0.2")
+            self.assertEqual(c.airport_atheros_tahoe_version, "1.0.3")
+            self.assertEqual(c.io80211elcap_version, "2.0.2")
 
             firmware.BuildFirmware("MacBookPro14,3", c, config)
             wireless.BuildWirelessNetworking("MacBookPro14,3", c, config)

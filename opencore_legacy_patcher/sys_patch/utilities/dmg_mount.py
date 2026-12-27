@@ -15,7 +15,7 @@ from typing import Optional, Union
 
 from ... import constants
 
-from ...support import subprocess_wrapper
+from ...support import subprocess_wrapper, reroute_payloads
 
 
 class PatcherSupportPkgMount:
@@ -264,6 +264,10 @@ class PatcherSupportPkgMount:
         Returns:
             bool: True if all resources are mounted, False otherwise
         """
+        if not self.offline_assets_dir and reroute_payloads.payloads_in_app_bundle(self.constants):
+            logging.error("- Internal payloads are not mounted; refusing to mount Universal-Binaries inside the signed app bundle")
+            return False
+
         # If already mounted or unpacked offline, use directly
         existing_dir = self._resolve_unpacked_universal_binaries_dir()
         if existing_dir is not None:

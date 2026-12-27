@@ -71,7 +71,8 @@ from ..detections import (
 from ..support import (
     utilities,
     subprocess_wrapper,
-    metallib_handler
+    metallib_handler,
+    reroute_payloads,
 )
 from .patchsets import (
     HardwarePatchsetDetection,
@@ -123,6 +124,13 @@ class PatchSysVolume:
         self.kdk_path = None
         self.metallib_path = None
         self._userspace_adhoc_patched = False
+        self.relocated_kexts: list[str] = []
+        self.failure_reason: str = ""
+        self.restart_unsafe: bool = False
+        self.rollback_performed: bool = False
+        self._installed_data_kexts: list[str] = []
+        self._installed_coexistence: bool = False
+        self._auxkc_rebuilt: bool = False
 
         self._target_os = self.constants.detected_os
         self._target_os_minor = self.constants.detected_os_minor
@@ -362,33 +370,149 @@ class PatchSysVolume:
         ).merge(save_hid_cs)
 
 
+    def _record_relocated_kexts(self, relocated: object) -> None:
+        """Record any kexts relocated out of /Library/Extensions and emit a clear summary warning."""
+        if not isinstance(relocated, (list, tuple)):
+            return
+        if not hasattr(self, "relocated_kexts") or not isinstance(self.relocated_kexts, list):
+            self.relocated_kexts = []
+        added: list[str] = []
+        for kext in relocated:
+            if isinstance(kext, str) and kext not in self.relocated_kexts:
+                self.relocated_kexts.append(kext)
+                added.append(kext)
+        if added:
+            relocation_dir = f"{self.mount_location_data}/Library/Relocated Extensions"
+            logging.warning(
+                f"- Relocated {len(added)} incompatible kext(s) from /Library/Extensions to {relocation_dir}: {', '.join(added)}"
+            )
+
+
+    def _rollback_failed_patch(self) -> None:
+        """
+        Undo live Data-volume mutations (installed kexts, coexistence daemon, rebuilt AuxKC)
+        after a failed root-patch attempt so the Data volume stays aligned with the unchanged
+        root APFS snapshot.
+        """
+        if not self._installed_data_kexts and not self._installed_coexistence and not self._auxkc_rebuilt:
+            return
+
+        logging.warning("- Rolling back Data-volume changes from failed patch attempt")
+        rollback_ok = True
+        data_base = Path(self.mount_location_data) if (self.mount_location_data and self.mount_location_data != "/") else Path("/")
+        extensions_dir = data_base / "Library/Extensions"
+
+        for kext_name in list(self._installed_data_kexts):
+            target = extensions_dir / kext_name
+            if not (target.exists() or target.is_symlink()):
+                continue
+            res = subprocess_wrapper.run_as_root(
+                ["/bin/rm", "-Rf", str(target)],
+                stdout=subprocess.PIPE,
+                stderr=subprocess.STDOUT,
+            )
+            if res.returncode != 0:
+                logging.error(f"- Rollback failed to remove {target} (exit {res.returncode})")
+                subprocess_wrapper.log(res)
+                rollback_ok = False
+        self._installed_data_kexts.clear()
+
+        if self._installed_coexistence:
+            try:
+                self._clean_legacy_wireless_coexistence()
+            except Exception as e:
+                logging.error(f"- Rollback failed to remove legacy wireless coexistence daemon: {e}")
+                rollback_ok = False
+            self._installed_coexistence = False
+
+        if self._auxkc_rebuilt and self._target_os >= os_data.os_data.ventura:
+            if self.is_offline_target and not self.skip_root_kmutil_requirement:
+                logging.error("- Cannot rebuild offline Auxiliary Kernel Collection after root KC modification")
+                rollback_ok = False
+            else:
+                logging.warning("- Rebuilding Auxiliary Kernel Collection to undo partial AuxKC changes")
+                # On live hosts, bind rollback AuxKC to the sealed '/' BootKC/SysKC rather than
+                # the discarded shadow mount at self.mount_location.
+                aux_sys_root = "" if not self.is_offline_target else self.mount_location
+                aux_ok = kernelcache.AuxiliaryKernelCollection(
+                    aux_sys_root,
+                    mount_location_data=self.mount_location_data,
+                ).rebuild()
+                if aux_ok is False:
+                    logging.error("- Rollback failed to rebuild Auxiliary Kernel Collection")
+                    rollback_ok = False
+            self._auxkc_rebuilt = False
+
+        if rollback_ok:
+            self.rollback_performed = True
+        else:
+            self.restart_unsafe = True
+
+
     def _unpatch_root_vol(self):
         """
         Reverts APFS snapshot and cleans up any changes made to the root and data volume
         """
+        self.failure_reason = ""
+        self.restart_unsafe = False
+        self.rollback_performed = False
+        self.relocated_kexts = []
+
+        # Determine whether installed patches were KDK-less before reverting/deleting manifests.
+        # If a KDK was used, self.mount_location holds patched BootKC/SysKC rather than stock.
+        rebuild_auxkc = self.skip_root_kmutil_requirement
+        root_base = Path(self.mount_location) if self.mount_location else Path("/")
+        manifest_path = root_base / "System/Library/CoreServices/OpenCore-Legacy-Patcher.plist"
+        if manifest_path.exists():
+            try:
+                with manifest_path.open("rb") as f:
+                    installed_manifest = plistlib.load(f)
+                if isinstance(installed_manifest, dict) and "Kernel Debug Kit Used" in installed_manifest:
+                    kdk_used = installed_manifest.get("Kernel Debug Kit Used")
+                    rebuild_auxkc = kdk_used in (None, "", "Not applicable")
+            except Exception:
+                pass
 
         if APFSSnapshot(self._target_os, self.mount_location).revert_snapshot() is False:
+            self.failure_reason = "Failed to revert to the last sealed APFS snapshot (bless failed)."
             if self.is_offline_target:
                 self._unmount_root_vol()
             return
 
-        self._clean_skylight_plugins()
-        self._clean_legacy_wireless_coexistence()
-        self._delete_nonmetal_enforcement()
-        self._delete_nonmetal_defaults()
-        sys_patch_helpers.SysPatchHelpers(self.constants).unlock_window_server_caching(
-            target_data_mount=self.mount_location_data if self.is_offline_target else None,
-        )
+        try:
+            self._clean_skylight_plugins()
+            self._clean_legacy_wireless_coexistence()
+            self._delete_nonmetal_enforcement()
+            self._delete_nonmetal_defaults()
+            sys_patch_helpers.SysPatchHelpers(self.constants).unlock_window_server_caching(
+                target_data_mount=self.mount_location_data if self.is_offline_target else None,
+            )
 
-        kernelcache.KernelCacheSupport(
-            mount_location_data=self.mount_location_data,
-            detected_os=self._target_os,
-            skip_root_kmutil_requirement=self.skip_root_kmutil_requirement,
-            mount_location=self.mount_location,
-        ).clean_auxiliary_kc()
+            kc_support = kernelcache.KernelCacheSupport(
+                mount_location_data=self.mount_location_data,
+                detected_os=self._target_os,
+                skip_root_kmutil_requirement=self.skip_root_kmutil_requirement,
+                mount_location=self.mount_location,
+            )
+            kc_support.clean_auxiliary_kc()
+            self._record_relocated_kexts(getattr(kc_support, "relocated_kexts", []))
 
-        if self.is_offline_target:
-            self._unmount_root_vol()
+            if self._target_os >= os_data.os_data.ventura and rebuild_auxkc:
+                if kernelcache.AuxiliaryKernelCollection(
+                    self.mount_location,
+                    mount_location_data=self.mount_location_data,
+                ).rebuild() is False:
+                    self.failure_reason = "The APFS snapshot was reverted, but rebuilding the Auxiliary Kernel Collection failed."
+                    self.restart_unsafe = True
+                    return
+        except Exception as e:
+            self.failure_reason = f"The APFS snapshot was reverted, but post-revert cleanup failed: {e}"
+            self.restart_unsafe = True
+            logging.error(f"- {self.failure_reason}")
+            return
+        finally:
+            if self.is_offline_target:
+                self._unmount_root_vol()
 
         self.constants.root_patcher_succeeded = True
         logging.info("- Unpatching complete")
@@ -443,6 +567,9 @@ class PatchSysVolume:
 
         if result is False:
             return False
+
+        if self.needs_kmutil_exemptions or self.skip_root_kmutil_requirement:
+            self._auxkc_rebuilt = True
 
         if self.skip_root_kmutil_requirement is False:
             sys_patch_helpers.SysPatchHelpers(self.constants).install_rsr_repair_binary(
@@ -597,6 +724,8 @@ class PatchSysVolume:
                     subprocess_wrapper.run_as_root_and_verify(["/bin/rm", destination_path_file], stdout=subprocess.PIPE, stderr=subprocess.STDOUT)
                 src_plist = helper.last_generated_plist_path or (Path(self.constants.payload_path) / file_name)
                 subprocess_wrapper.run_as_root_and_verify(generate_copy_arguments(str(src_plist), destination_path), stdout=subprocess.PIPE, stderr=subprocess.STDOUT)
+            else:
+                raise RuntimeError("Failed to generate OpenCore-Legacy-Patcher.plist manifest")
         finally:
             if temp_output_dir:
                 shutil.rmtree(temp_output_dir, ignore_errors=True)
@@ -608,26 +737,42 @@ class PatchSysVolume:
         """
         Patch root volume
         """
+        self._installed_data_kexts = []
+        self._installed_coexistence = False
+        self._auxkc_rebuilt = False
 
         logging.info(f"- Running patches for {self.model}")
-        if self.patch_set_dictionary != {}:
-            self._execute_patchset(self.patch_set_dictionary)
-        else:
-            self._execute_patchset(self._detect_hardware_details().patches)
+        try:
+            if self.patch_set_dictionary != {}:
+                self._execute_patchset(self.patch_set_dictionary)
+            else:
+                self._execute_patchset(self._detect_hardware_details().patches)
 
-        if (self.constants.wxpython_variant is True or self.is_offline_target) and self._target_os >= os_data.os_data.big_sur:
-            needs_daemon = False
-            if self.requires_kdk_caching is True or self.requires_metallib_caching is True:
-                needs_daemon = True
-            InstallAutomaticPatchingServices(
-                self.constants,
-                target_data_mount=self.mount_location_data if self.is_offline_target else None,
-                preboot_mount=self.mount_obj.preboot_mount if self.is_offline_target else None,
-                offline_assets_dir=self.offline_assets_dir,
-            ).install_auto_patcher_launch_agent(kdk_caching_needed=needs_daemon)
+            if (self.constants.wxpython_variant is True or self.is_offline_target) and self._target_os >= os_data.os_data.big_sur:
+                needs_daemon = False
+                if self.requires_kdk_caching is True or self.requires_metallib_caching is True:
+                    needs_daemon = True
+                InstallAutomaticPatchingServices(
+                    self.constants,
+                    target_data_mount=self.mount_location_data if self.is_offline_target else None,
+                    preboot_mount=self.mount_obj.preboot_mount if self.is_offline_target else None,
+                    offline_assets_dir=self.offline_assets_dir,
+                ).install_auto_patcher_launch_agent(kdk_caching_needed=needs_daemon)
 
-        if self._rebuild_root_volume() is False and self.is_offline_target:
+            if self._rebuild_root_volume() is False:
+                if not self.failure_reason:
+                    self.failure_reason = "Failed to rebuild kernel collections or seal the new APFS snapshot."
+                self._rollback_failed_patch()
+                self._unmount_root_vol()
+        except Exception as e:
+            if not self.failure_reason:
+                detail = str(e).strip()
+                self.failure_reason = detail if detail else f"Unexpected error during patching ({type(e).__name__})."
+            logging.error("Failed to root patch the volume")
+            logging.exception("Stack Trace:")
+            self._rollback_failed_patch()
             self._unmount_root_vol()
+            raise
 
 
     def _execute_patchset(self, required_patches: dict):
@@ -712,6 +857,11 @@ class PatchSysVolume:
                                 subprocess_wrapper.run_as_root(["/bin/chmod", "1755", destination_folder_path], stdout=subprocess.PIPE, stderr=subprocess.STDOUT)
 
                         install_new_file(source_folder_path, destination_folder_path, install_file, method_install)
+                        if destination_folder_path.endswith("/Library/Extensions") and install_file.endswith(".kext"):
+                            if install_file not in self._installed_data_kexts:
+                                self._installed_data_kexts.append(install_file)
+                        elif install_file in ("org.oclp.legacycoexd.plist", "legacycoexd"):
+                            self._installed_coexistence = True
 
             if PatchType.EXECUTE in required_patches[patch]:
                 for process in required_patches[patch][PatchType.EXECUTE]:
@@ -885,12 +1035,14 @@ class PatchSysVolume:
         self._delete_nonmetal_defaults()
 
         # Make sure we clean old kexts in /L*/E* that are not in the patchset
-        kernelcache.KernelCacheSupport(
+        kc_support = kernelcache.KernelCacheSupport(
             mount_location_data=self.mount_location_data,
             detected_os=self._target_os,
             skip_root_kmutil_requirement=self.skip_root_kmutil_requirement,
             mount_location=self.mount_location,
-        ).clean_auxiliary_kc()
+        )
+        kc_support.clean_auxiliary_kc()
+        self._record_relocated_kexts(getattr(kc_support, "relocated_kexts", []))
 
         self._userspace_adhoc_patched = False
 
@@ -986,10 +1138,16 @@ class PatchSysVolume:
 
         self.pending_update_detected = None
         self.pending_update_requires_reboot = False
+        self.failure_reason = ""
+        self.restart_unsafe = False
+        self.rollback_performed = False
+        self.relocated_kexts = []
 
         logging.info("- Starting Patch Process")
         logging.info(f"- Determining Required Patch set for Darwin {self._target_os}")
         patchset_obj = self._detect_hardware_details()
+        self.hardware_details = patchset_obj.device_properties
+        self._refresh_target_flags()
         self.patch_set_dictionary = patchset_obj.patches
 
         if self.patch_set_dictionary == {} and (not self.is_offline_target or self._probed_target_os):
@@ -999,13 +1157,19 @@ class PatchSysVolume:
         if not self.is_offline_target or self._probed_target_os:
             logging.info("- Verifying whether Root Patching possible")
             if patchset_obj.can_patch is False:
+                self.failure_reason = "Root patching validation failed. Check SIP, AMFI, and CoreTrustAnchor settings."
                 logging.error("- Cannot continue with patching!!!")
                 patchset_obj.detailed_errors()
                 return
 
         logging.info("- Patcher is capable of patching")
+        if not self.offline_assets_dir and not reroute_payloads.payloads_ready(self.constants):
+            self.failure_reason = "Failed to mount OpenCore Legacy Patcher's internal payloads."
+            logging.error("- Internal payloads failed to mount, cannot continue with patching!!!")
+            return
         pkg_mount = PatcherSupportPkgMount(self.constants, offline_assets_dir=self.offline_assets_dir)
         if pkg_mount.mount() is False:
+            self.failure_reason = "Failed to mount PatcherSupportPkg (Universal-Binaries.dmg)."
             logging.error("- Critical resources missing, cannot continue with patching!!!")
             return
 
@@ -1028,6 +1192,7 @@ class PatchSysVolume:
                     else:
                         return
                 else:
+                    self.failure_reason = "Failed to mount the macOS root volume. Check SIP and AMFI settings."
                     logging.error("- Failed to mount root volume, cannot continue with patching!!!")
                     return
 
@@ -1046,6 +1211,7 @@ class PatchSysVolume:
                     self._unmount_root_vol()
                     return
                 if patchset_obj.can_patch is False:
+                    self.failure_reason = "Root patching validation failed. Check SIP, AMFI, and CoreTrustAnchor settings."
                     logging.error("- Cannot continue with patching!!!")
                     patchset_obj.detailed_errors()
                     self._unmount_root_vol()
@@ -1057,6 +1223,7 @@ class PatchSysVolume:
                 else:
                     self._unmount_root_vol()
                     if not self.pending_update_requires_reboot:
+                        self.failure_reason = "Root volume sanity checks failed (OS build mismatch or pending update)."
                         logging.error("- Failed sanity checks, cannot continue with patching!!!")
                         logging.error("- Please ensure that you do not have any updates pending")
                     return
@@ -1075,13 +1242,21 @@ class PatchSysVolume:
         """
 
         logging.info("- Starting Unpatch Process")
+        self.failure_reason = ""
+        self.restart_unsafe = False
+        self.rollback_performed = False
+        self.relocated_kexts = []
         patchset_obj = self._detect_hardware_details()
+        self.hardware_details = patchset_obj.device_properties
+        self._refresh_target_flags()
         if (not self.is_offline_target or self._probed_target_os) and patchset_obj.can_unpatch is False:
+            self.failure_reason = "Cannot revert root patches while System Integrity Protection (SIP) is enabled."
             logging.error("- Cannot continue with unpatching!!!")
             patchset_obj.detailed_errors()
             return
 
         if self._mount_root_vol() is False:
+            self.failure_reason = "Failed to mount the macOS root volume. Check SIP and AMFI settings."
             logging.error("- Failed to mount root volume, cannot continue with unpatching!!!")
             return
 

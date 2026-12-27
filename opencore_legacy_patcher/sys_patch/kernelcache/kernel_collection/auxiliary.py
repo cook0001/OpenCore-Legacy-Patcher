@@ -64,14 +64,35 @@ class AuxiliaryKernelCollection(BaseKernelCache):
                     return False
             return True
 
-        result = subprocess_wrapper.run_as_root(["/usr/bin/killall", "syspolicyd", "kernelmanagerd"], stdout=subprocess.PIPE, stderr=subprocess.STDOUT)
-        if result.returncode != 0:
-            logging.info("- Unable to kill syspolicyd and kernelmanagerd")
-            subprocess_wrapper.log(result)
-            return False
+        for daemon in ("syspolicyd", "kernelmanagerd"):
+            result = subprocess_wrapper.run_as_root(
+                ["/usr/bin/killall", daemon],
+                stdout=subprocess.PIPE,
+                stderr=subprocess.STDOUT,
+            )
+            if result.returncode != 0:
+                combined = b""
+                for stream in (result.stdout, result.stderr):
+                    if isinstance(stream, bytes):
+                        combined += stream
+                    elif isinstance(stream, str):
+                        combined += stream.encode("utf-8", errors="ignore")
+                if b"no matching processes" in combined.lower():
+                    logging.info(f"- {daemon} is not running, skipping killall")
+                    continue
+                logging.info(f"- Unable to kill {daemon}")
+                subprocess_wrapper.log(result)
+                return False
 
         for file in ["KextPolicy", "KextPolicy-shm", "KextPolicy-wal"]:
-            result = subprocess_wrapper.run_as_root(["/bin/rm", f"/private/var/db/SystemPolicyConfiguration/{file}"], stdout=subprocess.PIPE, stderr=subprocess.STDOUT)
+            # Use -f so absent SQLite WAL sidecars (e.g. unlinked when syspolicyd
+            # checkpoints cleanly on exit) do not abort snapshot creation after
+            # kmutil has already written the new AuxKC.
+            result = subprocess_wrapper.run_as_root(
+                ["/bin/rm", "-f", f"/private/var/db/SystemPolicyConfiguration/{file}"],
+                stdout=subprocess.PIPE,
+                stderr=subprocess.STDOUT,
+            )
             if result.returncode != 0:
                 logging.info(f"- Unable to remove {file}")
                 subprocess_wrapper.log(result)
@@ -80,7 +101,7 @@ class AuxiliaryKernelCollection(BaseKernelCache):
         return True
 
 
-    def rebuild(self) -> None:
+    def rebuild(self) -> bool:
         logging.info("- Building new Auxiliary Kernel Collection")
         if self.is_offline_target:
             data_base = Path(self.mount_location_data)

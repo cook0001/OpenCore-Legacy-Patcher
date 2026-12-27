@@ -8,4 +8,5 @@ Usage:
 """
 
 from .rebuild import RebuildKernelCache
+from .kernel_collection.auxiliary import AuxiliaryKernelCollection
 from .kernel_collection.support import KernelCacheSupport

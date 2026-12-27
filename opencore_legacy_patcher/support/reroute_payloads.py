@@ -4,9 +4,11 @@ Implements a shadowfile to avoid direct writes to the dmg
 """
 
 import atexit
+import os
 import plistlib
 import tempfile
 import subprocess
+import time
 
 import logging
 
@@ -16,6 +18,36 @@ from typing import Optional
 from . import subprocess_wrapper
 
 from .. import constants
+
+
+_ATTACH_RETRY_DELAYS_SEC = (0.5, 1.0, 2.0)
+
+
+def payloads_in_app_bundle(global_constants: constants.Constants) -> bool:
+    """
+    Whether a compiled app build still has payload_path pointing inside its own
+    signed app bundle (i.e. payloads.dmg has not been mounted to a temp overlay).
+    """
+    if global_constants.wxpython_variant is not True or global_constants.launcher_script:
+        return False
+    bundle_payloads = Path(global_constants.original_path) / "payloads"
+    current_payloads = Path(global_constants.payload_path)
+    try:
+        return current_payloads.resolve() == bundle_payloads.resolve()
+    except OSError:
+        return current_payloads == bundle_payloads
+
+
+def payloads_ready(global_constants: constants.Constants) -> bool:
+    """
+    Whether internal payloads are available (source tree directly, an explicit
+    external payloads dir, or a mounted payloads.dmg outside the signed app bundle).
+    """
+    if global_constants.wxpython_variant is not True or global_constants.launcher_script:
+        return True
+    if payloads_in_app_bundle(global_constants):
+        return False
+    return Path(global_constants.payload_kexts_path).exists()
 
 
 class RoutePayloadDiskImage:
@@ -107,18 +139,34 @@ class RoutePayloadDiskImage:
             shadow_path = Path(self.temp_dir.name) / "payloads_overlay"
             mount_point.mkdir(parents=True, exist_ok=True)
             self._unmount_active_dmgs(unmount_all_active=False)
-            output = subprocess.run(
-                [
-                    "/usr/bin/hdiutil", "attach", "-noverify", str(payload_dmg),
-                    "-mountpoint", str(mount_point),
-                    "-nobrowse",
-                    "-shadow", str(shadow_path),
-                    "-stdinpass",
-                ],
-                input=b"password\0",
-                stdout=subprocess.PIPE, stderr=subprocess.STDOUT,
-            )
-            if output.returncode == 0:
+
+            output = None
+            # Early-boot root contexts (e.g. LaunchDaemons) can race diskarbitrationd;
+            # interactive non-root runs attempt attach once and keep writable staging.
+            attempts = len(_ATTACH_RETRY_DELAYS_SEC) + 1 if os.geteuid() == 0 else 1
+            for attempt in range(attempts):
+                output = subprocess.run(
+                    [
+                        "/usr/bin/hdiutil", "attach", "-noverify", str(payload_dmg),
+                        "-mountpoint", str(mount_point),
+                        "-nobrowse",
+                        "-shadow", str(shadow_path),
+                        "-stdinpass",
+                    ],
+                    input=b"password\0",
+                    stdout=subprocess.PIPE, stderr=subprocess.STDOUT,
+                )
+                if output.returncode == 0:
+                    break
+                if attempt + 1 < attempts:
+                    delay = _ATTACH_RETRY_DELAYS_SEC[attempt]
+                    logging.warning(
+                        f"Failed to mount payloads.dmg (attempt {attempt + 1}/{attempts}, exit {output.returncode}); retrying in {delay}s"
+                    )
+                    self._unmount_active_dmgs(unmount_all_active=False)
+                    time.sleep(delay)
+
+            if output is not None and output.returncode == 0:
                 logging.info("Mounted payloads.dmg")
                 self._mounted = True
                 self.constants.payload_mount_error = ""
@@ -127,11 +175,13 @@ class RoutePayloadDiskImage:
             else:
                 self.constants.payload_mount_error = (
                     output.stdout.decode("utf-8", errors="replace").strip()
-                    if isinstance(output.stdout, bytes)
-                    else str(output.stdout or "").strip()
+                    if output is not None and isinstance(output.stdout, bytes)
+                    else str(getattr(output, "stdout", "") or "").strip()
                 )
                 logging.error("Failed to mount payloads.dmg")
-                subprocess_wrapper.log(output)
+                if output is not None:
+                    subprocess_wrapper.log(output)
+                self._unmount_active_dmgs(unmount_all_active=False)
 
 
     def unmount(self) -> None:
@@ -156,13 +206,25 @@ class RoutePayloadDiskImage:
             unmount_all_active (bool): If True, unmount all active DMGs, otherwise only unmount our own DMG
         """
 
-        res = subprocess.run(["/usr/bin/hdiutil", "info", "-plist"], stdout=subprocess.PIPE, stderr=subprocess.STDOUT)
-        if res.returncode != 0 or not res.stdout:
-            return
         try:
+            res = subprocess.run(
+                ["/usr/bin/hdiutil", "info", "-plist"],
+                stdout=subprocess.PIPE, stderr=subprocess.STDOUT, timeout=15,
+            )
+            if res.returncode != 0 or not res.stdout:
+                return
             dmg_info = plistlib.loads(res.stdout)
-        except Exception:
+        except (OSError, subprocess.SubprocessError, plistlib.InvalidFileException) as e:
+            logging.warning(f"Failed to query attached disk images: {e}")
             return
+
+        temp_dir_variants: set[str] = set()
+        if self.temp_dir is not None:
+            temp_dir_variants.add(self.temp_dir.name)
+            try:
+                temp_dir_variants.add(str(Path(self.temp_dir.name).resolve()))
+            except OSError:
+                pass
 
         for variant in ["DortaniaInternalResources.dmg", "Universal-Binaries.dmg", "payloads.dmg"]:
             for image in dmg_info.get("images", []):
@@ -172,9 +234,10 @@ class RoutePayloadDiskImage:
                     continue
                 if image_path.endswith(variant):
                     if unmount_all_active is False:
-                        if self.temp_dir is None:
+                        if not temp_dir_variants:
                             continue
-                        if "shadow-path" in image and self.temp_dir.name in image["shadow-path"]:
+                        shadow = image.get("shadow-path", "")
+                        if shadow and any(td in shadow for td in temp_dir_variants):
                             logging.info(f"Unmounting personal {variant}")
                             subprocess.run(
                                 ["/usr/bin/hdiutil", "detach", entities[0]["dev-entry"], "-force"],

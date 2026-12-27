@@ -7,10 +7,12 @@ import plistlib
 import subprocess
 import webbrowser
 
+import packaging.version
 
 from ... import constants
 
-from ...datasets import css_data
+from ...datasets import css_data, os_data, smbios_data
+from ...detections import amfi_detect
 
 from ...support import (
     utilities,
@@ -93,6 +95,9 @@ class StartAutomaticPatching:
                 logging.info("- Detected applicable patches, determining whether possible to patch")
                 if patches[HardwarePatchsetValidation.PATCHING_NOT_POSSIBLE] is True:
                     logging.info("- Cannot run patching")
+                    if self._needs_coretrust_anchor_opencore():
+                        logging.info("- Booted OpenCore lacks CoreTrustAnchor.kext; prompting to update OpenCore first")
+                        self._prompt_opencore_update(coretrust_migration=True)
                     return
 
                 logging.info("- Determined patching is possible, checking for OCLP updates")
@@ -256,6 +261,73 @@ class StartAutomaticPatching:
             webbrowser.open(url)
 
 
+    def _needs_coretrust_anchor_opencore(self) -> bool:
+        """
+        Return True when PatchCraft PatcherSupportPkg requires installing and booting
+        an updated OpenCore carrying CoreTrustAnchor.kext + PatchCraftAnchor.kext
+        before root patching (no amfi=0x80 and CoreTrustAnchor not hooked for PatchCraft).
+        """
+        if not getattr(self.constants, "uses_patchcraft_support_pkg", False):
+            return False
+        if self.constants.detected_os < os_data.os_data.big_sur:
+            return False
+        computer = getattr(self.constants, "computer", None)
+        model = getattr(computer, "real_model", None)
+        if not model or model not in smbios_data.smbios_dictionary:
+            return False
+        if smbios_data.smbios_dictionary[model]["Max OS Supported"] >= os_data.os_data.tahoe:
+            return False
+        if amfi_detect.AmfiConfigurationDetection().check_config(
+            self.constants.detected_os,
+            amfi_detect.AmfiConfigDetectLevel.ALLOW_ALL,
+        ):
+            return False
+        ct_version = utilities.check_kext_loaded("org.legacymackexts.CoreTrustAnchor")
+        if ct_version:
+            try:
+                if (
+                    packaging.version.parse(ct_version) >= packaging.version.parse(self.constants.coretrust_anchor_compatibility_version)
+                    and utilities.check_coretrust_anchor_loaded(self.constants.patchcraft_anchor_id)
+                ):
+                    return False
+            except Exception:
+                pass
+        return True
+
+
+    def _prompt_opencore_update(self, coretrust_migration: bool = False) -> None:
+        if coretrust_migration:
+            prompt_text = (
+                "OpenCore Legacy Patcher requires updating and rebooting OpenCore before applying or updating root patches "
+                "so CoreTrustAnchor.kext and PatchCraftAnchor.kext are loaded for PatchCraft-signed root patches.\n\n"
+                "Install OpenCore to disk, reboot, and then run Post-Install Root Patch.\n\n"
+                "Would you like to update the OpenCore bootloader now?"
+            )
+        else:
+            prompt_text = (
+                f"OpenCore Legacy Patcher has detected that you are booting "
+                f"{'a different' if self.constants.special_build else 'an outdated'} OpenCore build\n"
+                f"- Booted: {self.constants.computer.oclp_version}\n"
+                f"- Installed: {self.constants.patcher_version}\n\n"
+                f"Would you like to update the OpenCore bootloader?"
+            )
+        args = [
+            "/usr/bin/osascript",
+            "-e",
+            f'display dialog "{prompt_text}" with icon POSIX file "{self.constants.app_icon_path}"',
+        ]
+        output = subprocess.run(
+            args,
+            stdout=subprocess.PIPE,
+            stderr=subprocess.STDOUT
+        )
+        if output.returncode == 0:
+            logging.info("- Launching GUI's Build/Install menu")
+            self.constants.start_build_install = True
+            from ...wx_gui import gui_entry
+            gui_entry.EntryPoint(self.constants).start(entry=gui_entry.SupportedEntryPoints.BUILD_OC)
+
+
     def _determine_if_versions_match(self):
         """
         Determine if the booted version of OCLP matches the installed version
@@ -267,6 +339,11 @@ class StartAutomaticPatching:
         """
 
         logging.info("- Checking booted vs installed OCLP Build")
+        if self._needs_coretrust_anchor_opencore():
+            logging.info("- Booted OpenCore lacks CoreTrustAnchor.kext for PatchCraft PatcherSupportPkg; prompting OpenCore update first")
+            self._prompt_opencore_update(coretrust_migration=True)
+            return False
+
         if self.constants.computer.oclp_version is None:
             logging.info("- Booted version not found")
             return True
@@ -286,22 +363,7 @@ class StartAutomaticPatching:
             logging.info("- Installed version is newer than booted version")
             return True
 
-        args = [
-            "/usr/bin/osascript",
-            "-e",
-            f"""display dialog "OpenCore Legacy Patcher has detected that you are booting {'a different' if self.constants.special_build else 'an outdated'} OpenCore build\n- Booted: {self.constants.computer.oclp_version}\n- Installed: {self.constants.patcher_version}\n\nWould you like to update the OpenCore bootloader?" """
-            f'with icon POSIX file "{self.constants.app_icon_path}"',
-        ]
-        output = subprocess.run(
-            args,
-            stdout=subprocess.PIPE,
-            stderr=subprocess.STDOUT
-        )
-        if output.returncode == 0:
-            logging.info("- Launching GUI's Build/Install menu")
-            self.constants.start_build_install = True
-            from ...wx_gui import gui_entry
-            gui_entry.EntryPoint(self.constants).start(entry=gui_entry.SupportedEntryPoints.BUILD_OC)
+        self._prompt_opencore_update(coretrust_migration=False)
 
         return False
 
