@@ -438,11 +438,6 @@ class AutoPkgResolutionAndWorkflowTests(unittest.TestCase):
         ):
             self.assertIsNone(updates.resolve_autopkg_assets_url(c, prefer_ocpbp=False))
 
-    def test_ci_workflow_retention_days_is_30(self) -> None:
-        yml = (REPO_ROOT / ".github/workflows/build-app-wxpython.yml").read_text(encoding="utf-8")
-        self.assertNotIn("retention-days: 3\n", yml)
-        self.assertGreaterEqual(yml.count("retention-days: 30"), 5)
-
 
 class GuiLifecycleAndReworkTests(unittest.TestCase):
     def test_thread_handler_ignores_closed_or_deleted_text_ctrl(self) -> None:

@@ -184,22 +184,9 @@ class Phase5PackagingAndCITests(unittest.TestCase):
         self.assertIn("python3 ocpbp_cli.py --validate", validate_yml)
         self.assertIn("python3 OpenCore-Patcher-GUI.command --validate", validate_yml)
 
-        release_yml = (REPO_ROOT / ".github/workflows/build-app-wxpython.yml").read_text(encoding="utf-8")
-        self.assertIn("Build-Project.command", release_yml)
-        self.assertIn("--build-variant all", release_yml)
-        self.assertIn("/Library/Frameworks/Python.framework/Versions/3.11/bin/python3", release_yml)
-        self.assertIn('lipo -archs "$bin"', release_yml)
-        self.assertIn("dist/ocpbp", release_yml)
-        self.assertIn("dist/OpenCore-Patcher.app/Contents/MacOS/OpenCore-Patcher", release_yml)
-        self.assertIn("dist/ocpbp-variant/OpenCore-Patcher.app/Contents/MacOS/OpenCore-Patcher", release_yml)
-        self.assertIn("dist/ocpbp-variant/OpenCore-Patcher.app/Contents/MacOS/ocpbp", release_yml)
-        self.assertIn("OpenCore-Patcher.pkg", release_yml)
-        self.assertIn("OpenCore-Patcher-OCPBP.pkg", release_yml)
-        self.assertIn("AutoPkg-Assets.pkg", release_yml)
-        self.assertIn("AutoPkg-Assets-OCPBP.pkg", release_yml)
-        self.assertIn("ocpbp-macos-universal2.zip", release_yml)
-        self.assertIn("ORG_MAC_DEVELOPER_ID_APPLICATION_IDENTITY", release_yml)
-        self.assertIn("xcrun stapler validate", release_yml)
+        # Signed Universal2 release builds are produced locally rather than in GitHub Actions.
+        self.assertFalse((REPO_ROOT / ".github/workflows/build-app-wxpython.yml").exists())
+        self.assertFalse((REPO_ROOT / ".github/workflows/build-site.yml").exists())
 
         reqs = (REPO_ROOT / "requirements.txt").read_text(encoding="utf-8")
         self.assertIn("wxpython==4.2.2", reqs)
@@ -857,26 +844,16 @@ class Phase5PackagingAndCITests(unittest.TestCase):
             self.assertEqual(flash_panel._show_disk_list.call_count, 2)
 
     def test_release_workflows_deduplicate_prereleases_and_serialize_runs(self):
-        for workflow_name, group_prefix in (
-            ("build-app-wxpython.yml", "build-app-wxpython"),
-            ("validate-external.yml", "validate-external"),
-        ):
-            text = (REPO_ROOT / ".github/workflows" / workflow_name).read_text(encoding="utf-8")
-            self.assertIn("types: [published]", text)
-            self.assertNotIn("prereleased", text)
-            self.assertIn(f"group: {group_prefix}-${{{{ github.ref }}}}", text)
-            self.assertIn("cancel-in-progress: ${{ github.event_name == 'pull_request' }}", text)
+        validate_yml = (REPO_ROOT / ".github/workflows/validate-external.yml").read_text(encoding="utf-8")
+        self.assertNotIn("release:", validate_yml)
+        self.assertNotIn("prereleased", validate_yml)
+        self.assertIn("group: validate-external-${{ github.ref }}", validate_yml)
+        self.assertIn("cancel-in-progress: ${{ github.event_name == 'pull_request' }}", validate_yml)
 
-        release_yml = (REPO_ROOT / ".github/workflows/build-app-wxpython.yml").read_text(encoding="utf-8")
-        self.assertIn(
-            "if: github.event_name == 'release' && github.event.action == 'published'",
-            release_yml,
-        )
-        self.assertIn(
-            "skipping GitHub Release asset upload so unsigned artifacts are never published",
-            release_yml,
-        )
-        self.assertNotIn("EXISTING_ASSETS", release_yml)
+        notify_yml = (REPO_ROOT / ".github/workflows/notify-patchcraft-site.yml").read_text(encoding="utf-8")
+        self.assertIn("types: [published]", notify_yml)
+        self.assertNotIn("prereleased", notify_yml)
+        self.assertFalse((REPO_ROOT / ".github/workflows/build-app-wxpython.yml").exists())
 
     def test_dmg_compat_rewraps_aes_keyblob_to_3des_and_is_idempotent(self):
         import hashlib
