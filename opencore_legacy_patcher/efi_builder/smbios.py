@@ -139,7 +139,7 @@ class BuildSMBIOS:
                 self.config["PlatformInfo"]["UpdateDataHub"] = True
                 self.config["PlatformInfo"]["UpdateNVRAM"] = True
                 self.config["PlatformInfo"]["UpdateSMBIOS"] = True
-                self.config["UEFI"]["ProtocolOverrides"]["DataHub"] = True
+                self._set_datahub_override()
                 self.config["PlatformInfo"]["Generic"]["SystemSerialNumber"] = self.constants.custom_serial_number
                 self.config["PlatformInfo"]["Generic"]["MLB"] = self.constants.custom_board_serial_number
                 self.config["PlatformInfo"]["Generic"]["MaxBIOSVersion"] = False
@@ -262,6 +262,23 @@ class BuildSMBIOS:
             self.config["NVRAM"]["Add"]["4D1FDA02-38C7-4A6A-9CC6-4BCCA8B30102"]["OCLP-Spoofed-MLB"] = mlb
 
 
+    def _set_datahub_override(self) -> None:
+        """
+        Replace Apple's DataHub protocol with OpenCore's when spoofing, except on T1 and T2 Macs
+
+        OpenCore's DataHub starts empty and never populates apple-coprocessor-version:
+        - On T2 Macs, macOS loses the T2 and panics while authenticating the root hash.
+        - On T1 Macs, EmbeddedOSSupportHost's eos_device_is_supported() returns false, so remoted
+          never exposes the T1 bridge device, breaking Touch ID and SPiBridgeDataType.
+        With the override off, UpdateDataHub adds the spoofed values to Apple's DataHub instead.
+        """
+
+        self.config["UEFI"]["ProtocolOverrides"]["DataHub"] = (
+            self.model not in model_array.T1Macs
+            and self.model not in model_array.T2Macs
+        )
+
+
     def _moderate_serial_patch(self) -> None:
         """
         Moderate SMBIOS Spoofing Handler
@@ -280,7 +297,7 @@ class BuildSMBIOS:
         self.config["PlatformInfo"]["UpdateDataHub"] = True
         self.config["PlatformInfo"]["UpdateNVRAM"] = True
         self.config["PlatformInfo"]["UpdateSMBIOS"] = True
-        self.config["UEFI"]["ProtocolOverrides"]["DataHub"] = True
+        self._set_datahub_override()
         self.config["PlatformInfo"]["Generic"]["SystemProductName"] = self.spoofed_model
 
 
@@ -304,7 +321,7 @@ class BuildSMBIOS:
         self.config["PlatformInfo"]["UpdateDataHub"] = True
         self.config["PlatformInfo"]["UpdateNVRAM"] = True
         self.config["PlatformInfo"]["UpdateSMBIOS"] = True
-        self.config["UEFI"]["ProtocolOverrides"]["DataHub"] = True
+        self._set_datahub_override()
         self.config["PlatformInfo"]["Generic"]["ROM"] = binascii.unhexlify("0016CB445566")
         self.config["PlatformInfo"]["Generic"]["SystemProductName"] = self.spoofed_model
         self.config["PlatformInfo"]["Generic"]["SystemSerialNumber"] = sn

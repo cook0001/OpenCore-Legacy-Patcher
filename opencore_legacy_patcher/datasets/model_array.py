@@ -340,3 +340,31 @@ AGDPSupport = [
     # "iMacPro1,1",
     # "MacPro6,1",
 ]
+
+# Macs with Apple T1 Security Chip
+T1Macs = [
+    "MacBookPro13,2",
+    "MacBookPro13,3",
+    "MacBookPro14,2",
+    "MacBookPro14,3",
+]
+
+# Macs with Apple T2 Security Chip
+T2Macs = [
+    "MacBookAir8,1",
+    "MacBookAir8,2",
+    "MacBookAir9,1",
+    "MacBookPro15,1",
+    "MacBookPro15,2",
+    "MacBookPro15,3",
+    "MacBookPro15,4",
+    "MacBookPro16,1",
+    "MacBookPro16,2",
+    "MacBookPro16,3",
+    "MacBookPro16,4",
+    "MacPro7,1",
+    "Macmini8,1",
+    "iMac20,1",
+    "iMac20,2",
+    "iMacPro1,1",
+]

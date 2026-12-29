@@ -1297,6 +1297,93 @@ class EfiBuilderRegressionTests(unittest.TestCase):
                 )
                 self.assertEqual(proc.returncode, 0, proc.stdout)
 
+    def test_t1_and_t2_macs_preserve_native_datahub_across_spoof_modes(self):
+        from opencore_legacy_patcher.datasets import model_array
+        from opencore_legacy_patcher.efi_builder import build, smbios
+
+        template = plistlib.loads(constants.Constants().plist_template.read_bytes())
+        fake_macserial = mock.MagicMock(stdout=b"C02TEST00001 | C0200000000TEST01\n")
+
+        def run_smbios(model, level, sn="", mlb=""):
+            with tempfile.TemporaryDirectory() as tmp:
+                c = constants.Constants()
+                c.current_path = Path(tmp)
+                c.kexts_path.mkdir(parents=True, exist_ok=True)
+                for src_dir, dst_dir in (
+                    ("AppleGraphicsPowerManagement", c.agpm_contents_folder),
+                    ("AppleGraphicsDevicePolicy", c.agdp_contents_folder),
+                    ("AppleMuxControl", c.amc_contents_folder),
+                ):
+                    dst = Path(dst_dir)
+                    dst.mkdir(parents=True, exist_ok=True)
+                    shutil.copy(Path(c.plist_folder_path) / src_dir / "Info.plist", dst / "Info.plist")
+                c.custom_model = model
+                c.allow_oc_everywhere = model in model_array.T2Macs
+                c.serial_settings = level
+                c.custom_serial_number = sn
+                c.custom_board_serial_number = mlb
+                c.disallow_cpufriend = True
+                c.computer = types.SimpleNamespace(real_model=model)
+                config = copy.deepcopy(template)
+                with mock.patch("opencore_legacy_patcher.efi_builder.smbios.subprocess.run", return_value=fake_macserial):
+                    b = smbios.BuildSMBIOS(model, c, config)
+                    b.set_smbios()
+                return config
+
+        spoof_cases = (
+            ("None", "", "", False),
+            ("None", "C02CUSTOM001", "C0200000000CUSTOM", True),
+            ("Minimal", "", "", True),
+            ("Moderate", "", "", True),
+            ("Advanced", "", "", True),
+        )
+        for model in (*model_array.T1Macs, *model_array.T2Macs):
+            for level, sn, mlb, expect_update in spoof_cases:
+                with self.subTest(model=model, level=level, custom_sn=bool(sn)):
+                    config = run_smbios(model, level, sn, mlb)
+                    self.assertFalse(config["UEFI"]["ProtocolOverrides"]["DataHub"])
+                    self.assertEqual(config["PlatformInfo"]["UpdateDataHub"], expect_update)
+
+        for model in ("MacBookPro13,1", "MacBookPro14,1", "iMac14,2", "MacPro6,1"):
+            for level, sn, mlb, expect_override in (
+                ("None", "", "", False),
+                ("Minimal", "", "", False),
+                ("None", "C02CUSTOM001", "C0200000000CUSTOM", True),
+                ("Moderate", "", "", True),
+                ("Advanced", "", "", True),
+            ):
+                with self.subTest(model=model, level=level, custom_sn=bool(sn)):
+                    config = run_smbios(model, level, sn, mlb)
+                    self.assertEqual(config["UEFI"]["ProtocolOverrides"]["DataHub"], expect_override)
+
+        with tempfile.TemporaryDirectory() as tmp:
+            c = constants.Constants()
+            c.current_path = Path(tmp)
+            c.custom_model = "MacBookPro14,3"
+            c.serial_settings = "Moderate"
+            c.validate = True
+            c.computer = types.SimpleNamespace(
+                real_model="MacBookPro14,3",
+                gpus=[],
+                wifi=None,
+                ethernet=[],
+                storage=[],
+                usb_controllers=[],
+            )
+            with mock.patch("opencore_legacy_patcher.efi_builder.build.utilities.cls"):
+                build.BuildOpenCore("MacBookPro14,3", c)
+            config = plistlib.loads(c.plist_path.read_bytes())
+            self.assertFalse(config["UEFI"]["ProtocolOverrides"]["DataHub"])
+            self.assertTrue(config["PlatformInfo"]["UpdateDataHub"])
+            if sys.platform == "darwin" and c.ocvalidate_path.exists():
+                proc = subprocess.run(
+                    [str(c.ocvalidate_path), str(c.plist_path)],
+                    stdout=subprocess.PIPE,
+                    stderr=subprocess.STDOUT,
+                    text=True,
+                )
+                self.assertEqual(proc.returncode, 0, proc.stdout)
+
 
 if __name__ == "__main__":
     unittest.main()
