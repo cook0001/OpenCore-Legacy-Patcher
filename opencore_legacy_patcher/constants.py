@@ -126,7 +126,7 @@ class Constants:
         self.coretrust_anchor_compatibility_version: str = "0.1.0"  # Minimum CoreTrustAnchor version required
         self.patchcraft_anchor_version:              str = "0.1.0"  # PatchCraftAnchor
         self.patchcraft_anchor_id:                   str = "dev.patchcraft.root-ca"
-        self.anglemetalfixup_version:                str = "0.1.2"  # AngleMetalFixup (ANGLE Metal browser SMBIOS gating)
+        self.anglemetalfixup_version:                str = "0.1.3"  # AngleMetalFixup (ANGLE Metal browser SMBIOS gating)
 
         ## Syncretic
         ## https://forums.macrumors.com/members/syncretic.1173816/

@@ -31,6 +31,13 @@ class BuildMiscellaneous:
     Invoke from build.py
     """
 
+    _ANGLE_T2_MODELS = frozenset({
+        "MacBookAir8,1", "MacBookAir8,2", "MacBookAir9,1",
+        "MacBookPro15,1", "MacBookPro15,2", "MacBookPro15,3", "MacBookPro15,4",
+        "MacBookPro16,1", "MacBookPro16,2", "MacBookPro16,3", "MacBookPro16,4",
+        "MacPro7,1", "Macmini8,1", "iMac20,1", "iMac20,2", "iMacPro1,1",
+    })
+
     _ANGLE_MIN_MODELS = {
         "MacBookAir": (8, 1),
         "MacBookPro": (13, 1),
@@ -201,16 +208,26 @@ class BuildMiscellaneous:
     def _angle_metal_fixup_handling(self) -> None:
         """
         Enable AngleMetalFixup.kext when the boot SMBIOS falls under ANGLE's
-        pre-2016 Metal blacklist on a Metal-capable Mac.
+        pre-2016 Metal blacklist on a non-T2 Metal-capable Mac.
         """
-        effective_model = self._effective_smbios_model()
-        if self._has_metal_gpu() and self._is_angle_blacklisted_smbios(effective_model):
-            logging.info(f"- Enabling AngleMetalFixup for ANGLE Metal SMBIOS gating ({effective_model})")
-            support.BuildSupport(self.model, self.constants, self.config).enable_kext(
-                "AngleMetalFixup.kext",
-                self.constants.anglemetalfixup_version,
-                self.constants.anglemetalfixup_path,
-            )
+        host_is_t2 = (
+            not self.constants.custom_model
+            and self.computer is not None
+            and getattr(self.computer, "real_model", None) in self._ANGLE_T2_MODELS
+        )
+        if self.model not in self._ANGLE_T2_MODELS and not host_is_t2:
+            effective_model = self._effective_smbios_model()
+            if (
+                effective_model not in self._ANGLE_T2_MODELS
+                and self._has_metal_gpu()
+                and self._is_angle_blacklisted_smbios(effective_model)
+            ):
+                logging.info(f"- Enabling AngleMetalFixup for ANGLE Metal SMBIOS gating ({effective_model})")
+                support.BuildSupport(self.model, self.constants, self.config).enable_kext(
+                    "AngleMetalFixup.kext",
+                    self.constants.anglemetalfixup_version,
+                    self.constants.anglemetalfixup_path,
+                )
 
 
     def _effective_smbios_model(self) -> str:

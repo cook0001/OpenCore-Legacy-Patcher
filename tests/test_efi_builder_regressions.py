@@ -226,14 +226,25 @@ class EfiBuilderRegressionTests(unittest.TestCase):
         enabled, _ = self._run_misc_angle_fixup("iMac15,1", serial_settings="Minimal", gpus=[amd_gcn])
         self.assertTrue(enabled)
 
-        # MacPro5,1 / MacPro6,1 / Skylake MacBookPro13,1 -> not SMBIOS-blacklisted
+        # MacPro5,1 / MacPro6,1 / Skylake MacBookPro13,1 / T2 Macs -> not enabled
         for model, gpus in [
             ("MacPro5,1", [kepler]),
             ("MacPro6,1", [amd_gcn]),
             ("MacBookPro13,1", [skylake]),
+            ("MacBookPro15,1", [skylake]),
         ]:
             enabled, _ = self._run_misc_angle_fixup(model, serial_settings="Minimal", gpus=gpus)
             self.assertFalse(enabled, f"Expected AngleMetalFixup disabled for {model}")
+
+        # T2 Mac even with explicit pre-2016 override -> still disabled
+        enabled, _ = self._run_misc_angle_fixup(
+            "MacBookPro15,1", serial_settings="Moderate", override_smbios="MacBookPro11,3", gpus=[skylake]
+        )
+        self.assertFalse(enabled)
+
+        # Malformed or empty SMBIOS strings fail closed
+        for bad in ("", "MacBookPro", "MacBookPro11", "MacBookPro11,"):
+            self.assertFalse(misc.BuildMiscellaneous._is_angle_blacklisted_smbios(bad))
 
         # Stock non-Metal Macs -> disabled
         for model, gpus, custom in [
@@ -259,7 +270,7 @@ class EfiBuilderRegressionTests(unittest.TestCase):
     def test_angle_metal_fixup_payloads_present(self):
         c = constants.Constants()
         self.assertEqual(c.restrictevents_version, "1.1.7")
-        self.assertEqual(c.anglemetalfixup_version, "0.1.2")
+        self.assertEqual(c.anglemetalfixup_version, "0.1.3")
         self.assertTrue(c.angle_metal_compat_dylib_path.is_file(), f"Missing {c.angle_metal_compat_dylib_path}")
         for variant in ("RELEASE", "DEBUG"):
             c.kext_variant = variant
@@ -268,6 +279,10 @@ class EfiBuilderRegressionTests(unittest.TestCase):
                 names = set(zf.namelist())
                 self.assertIn("AngleMetalFixup.kext/Contents/Info.plist", names)
                 self.assertIn("AngleMetalFixup.kext/Contents/MacOS/AngleMetalFixup", names)
+                macho = zf.read("AngleMetalFixup.kext/Contents/MacOS/AngleMetalFixup")
+                self.assertIn(b"bridge-model", macho)
+                self.assertIn(b"Mac-937A206F2EE63C01", macho)
+                self.assertIn(b"MacBookPro15,1", macho)
 
     @staticmethod
     def _decode_aml_pkg_length(buf: bytes, pos: int) -> tuple[int, int]:
