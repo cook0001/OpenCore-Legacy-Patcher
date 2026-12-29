@@ -17,7 +17,7 @@ class Constants:
         # Patcher Versioning
         self.patcher_version:                 str = "3.0.0"  # OpenCore-Legacy-Patcher
         self.ocpbp_version:                   str = "0.0.1"  # OpenCore Post-Boot Patcher
-        self.patcher_support_pkg_version:     str = "0.0.6"  # PatcherSupportPkg
+        self.patcher_support_pkg_version:     str = "0.0.7"  # PatcherSupportPkg
         self.copyright_date:                  str = "Copyright © 2020-2026 Dortania and OpenCore Legacy Patcher contributors; Fork © 2026 Daniel Cook"
         self.patcher_name:                    str = "OpenCore Legacy Patcher"
 
@@ -127,6 +127,7 @@ class Constants:
         self.patchcraft_anchor_version:              str = "0.1.0"  # PatchCraftAnchor
         self.patchcraft_anchor_id:                   str = "dev.patchcraft.root-ca"
         self.anglemetalfixup_version:                str = "0.1.3"  # AngleMetalFixup (ANGLE Metal browser SMBIOS gating)
+        self.kepler_fixup_version:                   str = "0.1.0"  # KeplerFixup (NVIDIA Kepler display_change_handler fault filter)
 
         ## Syncretic
         ## https://forums.macrumors.com/members/syncretic.1173816/
@@ -679,6 +680,10 @@ class Constants:
     @property
     def anglemetalfixup_path(self):
         return self.payload_kexts_path / Path(f"Misc/AngleMetalFixup-v{self.anglemetalfixup_version}-{self.kext_variant}.zip")
+
+    @property
+    def kepler_fixup_path(self):
+        return self.payload_kexts_path / Path(f"Misc/KeplerFixup-v{self.kepler_fixup_version}-{self.kext_variant}.zip")
 
     @property
     def innie_path(self):
