@@ -3,6 +3,17 @@ name: Notify PatchCraft Site
 on:
   release:
     types: [published]
+  workflow_call:
+    inputs:
+      tag:
+        description: "Release tag to sync"
+        required: false
+        type: string
+    secrets:
+      PATCHCRAFT_SYNC_APP_ID:
+        required: false
+      PATCHCRAFT_SYNC_APP_PRIVATE_KEY:
+        required: false
   workflow_dispatch:
     inputs:
       tag:
@@ -10,21 +21,22 @@ on:
         required: false
         type: string
 
-permissions:
-  contents: read
+permissions: {}
 
 concurrency:
-  group: notify-patchcraft-site-${{ github.ref }}
+  group: notify-patchcraft-site-${{ inputs.tag || github.ref }}
   cancel-in-progress: false
 
 jobs:
   dispatch:
     name: Dispatch Release to PatchCraft Site
-    if: github.event_name != 'release' || !contains(github.event.release.tag_name, '-test')
+    if: github.repository_owner == 'cook0001' && (github.event_name != 'release' || !contains(github.event.release.tag_name, '-test'))
     runs-on: ubuntu-latest
     timeout-minutes: 5
+    permissions:
+      contents: read
     env:
-      TARGET_REPOS: "oclp.patchcraft.dev,patchcraft.dev"
+      TARGET_REPOS: "oclp.patchcraft.dev,2a.patchcraft.dev,patchcraft.dev"
     steps:
       - name: Check GitHub App credentials
         id: check
@@ -42,12 +54,13 @@ jobs:
       - name: Generate GitHub App token
         id: app-token
         if: steps.check.outputs.configured == 'true'
-        uses: actions/create-github-app-token@v3
+        uses: actions/create-github-app-token@acaece7d8da19e4b5d04e168913c70a76932682e # v3.5.0
         with:
           app-id: ${{ secrets.PATCHCRAFT_SYNC_APP_ID }}
           private-key: ${{ secrets.PATCHCRAFT_SYNC_APP_PRIVATE_KEY }}
           owner: cook0001
-          repositories: "oclp.patchcraft.dev,patchcraft.dev"
+          repositories: "oclp.patchcraft.dev,2a.patchcraft.dev,patchcraft.dev"
+          permission-contents: write
 
       - name: Dispatch release payload
         if: steps.check.outputs.configured == 'true'
