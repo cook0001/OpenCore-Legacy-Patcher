@@ -3,12 +3,11 @@ name: Needs Logs Instructions
 on:
   issues:
     types: [labeled]
+  # zizmor: ignore[dangerous-triggers] API-only comment on label event; never checks out or executes PR code
   pull_request_target:
     types: [labeled]
 
-permissions:
-  issues: write
-  pull-requests: write
+permissions: {}
 
 concurrency:
   group: needs-logs-reply-${{ github.event.issue.number || github.event.pull_request.number }}
@@ -20,6 +19,9 @@ jobs:
     if: github.repository == 'cook0001/OpenCore-Legacy-Patcher' && github.event.label.name == 'needs-logs'
     runs-on: ubuntu-latest
     timeout-minutes: 5
+    permissions:
+      issues: write
+      pull-requests: write
     steps:
       - name: Post encrypted upload instructions once
         env:
@@ -30,7 +32,8 @@ jobs:
           set -euo pipefail
           MARKER="<!-- patchcraft-needs-logs-instructions -->"
 
-          if gh api --paginate "repos/${REPO_FULL}/issues/${ISSUE_NUMBER}/comments" --jq '.[].body' | grep -Fq "${MARKER}"; then
+          EXISTING_COMMENTS="$(gh api --paginate "repos/${REPO_FULL}/issues/${ISSUE_NUMBER}/comments" --jq '.[].body')"
+          if grep -Fq "${MARKER}" <<< "${EXISTING_COMMENTS}"; then
             echo "Instructions already posted on ${REPO_FULL}#${ISSUE_NUMBER}; skipping."
             exit 0
           fi
