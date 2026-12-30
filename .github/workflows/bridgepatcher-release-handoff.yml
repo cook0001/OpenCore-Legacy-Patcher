@@ -1,0 +1,55 @@
+name: Upstream BridgePatcher Release Handoff
+
+on:
+  schedule:
+    - cron: "23 11 * * *"
+  workflow_dispatch:
+    inputs:
+      dry_run:
+        description: "Preview pending handoffs without updating the tracking issue"
+        required: false
+        type: boolean
+        default: false
+
+permissions: {}
+
+concurrency:
+  group: bridgepatcher-release-handoff
+  cancel-in-progress: false
+
+jobs:
+  handoff:
+    name: Compare Stable Asset Releases Against BridgePatcher
+    if: github.repository_owner == 'cook0001'
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    permissions:
+      contents: read
+      issues: write
+    steps:
+      - name: Checkout handoff script
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          sparse-checkout: |
+            .github/scripts/bridgepatcher_release_handoff.py
+          sparse-checkout-cone-mode: false
+          persist-credentials: false
+
+      - name: Set up Python
+        uses: actions/setup-python@a26af69be951a213d495a4c3e4e4022e16d87065 # v5.6.0
+        with:
+          python-version: "3.11"
+
+      - name: Check pending upstream BridgePatcher release handoffs
+        env:
+          GH_TOKEN: ${{ github.token }}
+          TARGET_REPO: ${{ github.repository }}
+          GITHUB_RUN_URL: ${{ github.server_url }}/${{ github.repository }}/actions/runs/${{ github.run_id }}
+          DRY_RUN: ${{ inputs.dry_run == true && 'true' || 'false' }}
+        run: |
+          set -euo pipefail
+          if [ "$DRY_RUN" = "true" ]; then
+            python3 -I .github/scripts/bridgepatcher_release_handoff.py --dry-run
+          else
+            python3 -I .github/scripts/bridgepatcher_release_handoff.py
+          fi
