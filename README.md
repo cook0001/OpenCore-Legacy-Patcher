@@ -149,6 +149,13 @@ Automated third-party scanner tracking (including documented false positives and
   * Fusion Drive Tahoe warning, Windows shared ESP detection, single-partition GPT installer support, and interactive pending macOS update cleanup
   * Universal2 Apple Developer ID signing, notarization, SLSA build provenance, and cross-platform CI test suite
 
+### Fork Contributors & Hardware Testers
+
+* [Sergio Vagni (@Giovagni)](https://github.com/Giovagni)
+  * Haswell (`MacBookPro11,1`, Iris 5100) ANGLE Metal shader/compiler root-cause diagnosis ([chrome-oclp-gpu-fix](https://github.com/Giovagni/chrome-oclp-gpu-fix)) and `libAngleMetalCompat.dylib` hardware verification
+* [@OKonnel](https://github.com/OKonnel)
+  * NVIDIA Kepler (`iMac14,2`, GTX 780M, macOS `26.7.5`) hardware testing and Tahoe-vs-Catalina WebGL/shader benchmarking for `AngleMetalFixup`, `KeplerAIRFix`, and `KeplerFixup`
+
 ### Upstream OpenCore Legacy Patcher Contributors
 
 * [Acidanthera](https://github.com/Acidanthera)
