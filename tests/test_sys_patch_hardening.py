@@ -336,8 +336,9 @@ class PayloadMountAndCoreTrustMigrationTests(unittest.TestCase):
         c.computer = types.SimpleNamespace(real_model="MacPro6,1", oclp_version=c.patcher_version)
         starter = auto_start.StartAutomaticPatching(c)
 
+        # Exercise the real AmfiConfigurationDetection.check_config() signature.
         with (
-            mock.patch.object(auto_start.amfi_detect.AmfiConfigurationDetection, "check_config", return_value=False),
+            mock.patch.object(auto_start.amfi_detect.utilities, "get_nvram", return_value=""),
             mock.patch.object(auto_start.utilities, "check_kext_loaded", return_value=None),
             mock.patch.object(starter, "_prompt_opencore_update") as prompt_mock,
         ):
@@ -345,9 +346,20 @@ class PayloadMountAndCoreTrustMigrationTests(unittest.TestCase):
             self.assertFalse(starter._determine_if_versions_match())
             prompt_mock.assert_called_once_with(coretrust_migration=True)
 
+        # With amfi=0x80 (ALLOW_ALL), CoreTrust migration is not required.
+        with (
+            mock.patch.object(
+                auto_start.amfi_detect.utilities,
+                "get_nvram",
+                side_effect=lambda key, *a, **kw: "amfi=0x80" if key == "boot-args" else "",
+            ),
+            mock.patch.object(auto_start.utilities, "check_kext_loaded", return_value=None),
+        ):
+            self.assertFalse(starter._needs_coretrust_anchor_opencore())
+
         # Once CoreTrustAnchor is loaded and hooked, no migration prompt is triggered.
         with (
-            mock.patch.object(auto_start.amfi_detect.AmfiConfigurationDetection, "check_config", return_value=False),
+            mock.patch.object(auto_start.amfi_detect.utilities, "get_nvram", return_value=""),
             mock.patch.object(auto_start.utilities, "check_kext_loaded", return_value="0.1.0"),
             mock.patch.object(auto_start.utilities, "check_coretrust_anchor_loaded", return_value=True),
         ):

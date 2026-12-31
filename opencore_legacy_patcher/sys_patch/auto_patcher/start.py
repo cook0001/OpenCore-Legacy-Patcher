@@ -278,7 +278,6 @@ class StartAutomaticPatching:
         if smbios_data.smbios_dictionary[model]["Max OS Supported"] >= os_data.os_data.tahoe:
             return False
         if amfi_detect.AmfiConfigurationDetection().check_config(
-            self.constants.detected_os,
             amfi_detect.AmfiConfigDetectLevel.ALLOW_ALL,
         ):
             return False
