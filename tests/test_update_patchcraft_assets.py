@@ -3,6 +3,7 @@
 import importlib.util
 import io
 import pathlib
+import sys
 import tempfile
 import unittest
 import zipfile
@@ -10,8 +11,9 @@ import zipfile
 REPO = pathlib.Path(__file__).resolve().parent.parent
 SCRIPT = REPO / ".github" / "scripts" / "update_patchcraft_assets.py"
 _spec = importlib.util.spec_from_file_location("update_patchcraft_assets", SCRIPT)
+assert _spec is not None and _spec.loader is not None
 mod = importlib.util.module_from_spec(_spec)
-assert _spec.loader is not None
+sys.modules[_spec.name] = mod
 _spec.loader.exec_module(mod)
 
 

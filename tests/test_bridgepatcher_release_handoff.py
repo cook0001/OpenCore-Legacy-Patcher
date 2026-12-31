@@ -2,13 +2,15 @@
 
 import importlib.util
 import pathlib
+import sys
 import unittest
 
 REPO = pathlib.Path(__file__).resolve().parent.parent
 SCRIPT = REPO / ".github" / "scripts" / "bridgepatcher_release_handoff.py"
 _spec = importlib.util.spec_from_file_location("bridgepatcher_release_handoff", SCRIPT)
+assert _spec is not None and _spec.loader is not None
 mod = importlib.util.module_from_spec(_spec)
-assert _spec.loader is not None
+sys.modules[_spec.name] = mod
 _spec.loader.exec_module(mod)
 
 
