@@ -2796,19 +2796,20 @@ class AmdGcnTahoeCompatAndAdhocAmfiTests(unittest.TestCase):
                 )
 
         # Modern non-T2 Mac on Tahoe uses ModernAudio only
-        self.assertEqual(check_audio("iMac14,2", os_data.os_data.tahoe.value, True), (False, True, True, True))
+        self.assertEqual(check_audio("iMac14,2", os_data.os_data.tahoe.value, "1.6.3"), (False, True, True, True))
 
-        # Realtek iMac7,1 / iMac8,1 on Tahoe use LegacyAudio (10.11.6) and must not be overwritten by ModernAudio
-        self.assertEqual(check_audio("iMac7,1", os_data.os_data.tahoe.value, True), (True, False, True, True))
-        self.assertEqual(check_audio("iMac8,1", os_data.os_data.tahoe.value, False), (True, False, True, True))
-        self.assertEqual(check_audio("iMac7,1", os_data.os_data.sequoia.value, True), (True, False, False, False))
+        # Realtek iMac7,1 / iMac8,1 require KDK on Ventura+ (including Sequoia and Tahoe) and must not be overwritten by ModernAudio on Tahoe
+        self.assertEqual(check_audio("iMac7,1", os_data.os_data.tahoe.value, "1.6.3"), (True, False, True, True))
+        self.assertEqual(check_audio("iMac8,1", os_data.os_data.tahoe.value, ""), (True, False, True, True))
+        self.assertEqual(check_audio("iMac7,1", os_data.os_data.sequoia.value, "1.6.3"), (True, False, True, False))
+        self.assertEqual(check_audio("iMac7,1", os_data.os_data.monterey.value, "1.6.3"), (True, False, False, False))
 
-        # Pre-2012 Non-GOP Mac without AppleALC uses LegacyAudio (10.13.6); with AppleALC uses ModernAudio (26.0 Beta 1)
-        self.assertEqual(check_audio("iMac12,1", os_data.os_data.tahoe.value, False), (True, False, True, True))
-        self.assertEqual(check_audio("iMac12,1", os_data.os_data.tahoe.value, True), (False, True, True, True))
+        # Pre-2012 Non-GOP Mac without AppleALC ("") uses LegacyAudio (10.13.6); with AppleALC ("1.6.3") uses ModernAudio (26.0 Beta 1)
+        self.assertEqual(check_audio("iMac12,1", os_data.os_data.tahoe.value, ""), (True, False, True, True))
+        self.assertEqual(check_audio("iMac12,1", os_data.os_data.tahoe.value, "1.6.3"), (False, True, True, True))
 
         # T2 Mac uses neither LegacyAudio nor ModernAudio
-        self.assertEqual(check_audio("MacBookPro16,1", os_data.os_data.tahoe.value, False), (False, False, True, True))
+        self.assertEqual(check_audio("MacBookPro16,1", os_data.os_data.tahoe.value, ""), (False, False, True, True))
 
 
 if __name__ == "__main__":

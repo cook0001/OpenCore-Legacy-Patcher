@@ -72,21 +72,32 @@ class LegacyWireless(BaseHardware):
         """
         CVE-2024-23227 broke our airportd patches for 12.7.4, 13.6.5 and 14.4
 
-        Note that since the XNU version's security patch level is not increment
+        Note that since the XNU version's security patch level is not incremented
+        for Monterey/Ventura point releases, prefer the marketing version when available.
         """
 
         if self._xnu_major > os_data.sonoma:
             return True
 
-        marketing_version = self._constants.detected_os_version
-        parsed_version = packaging.version.parse(marketing_version)
+        marketing_version = (self._os_version or self._constants.detected_os_version or "").strip()
+        if marketing_version:
+            try:
+                parsed_version = packaging.version.parse(marketing_version)
+            except packaging.version.InvalidVersion:
+                parsed_version = None
+            if parsed_version is not None:
+                if marketing_version.startswith("12"):
+                    return parsed_version >= packaging.version.parse("12.7.4")
+                if marketing_version.startswith("13"):
+                    return parsed_version >= packaging.version.parse("13.6.5")
+                if marketing_version.startswith("14"):
+                    return parsed_version >= packaging.version.parse("14.4")
+                return False
 
-        if marketing_version.startswith("12"):
-            return parsed_version >= packaging.version.parse("12.7.4")
-        if marketing_version.startswith("13"):
-            return parsed_version >= packaging.version.parse("13.6.5")
-        if marketing_version.startswith("14"):
-            return parsed_version >= packaging.version.parse("14.4")
+        if self._xnu_major == os_data.sonoma:
+            return self._xnu_minor >= 4
+        if self._xnu_major in (os_data.monterey, os_data.ventura):
+            return self._xnu_minor >= 6
 
         return False
 

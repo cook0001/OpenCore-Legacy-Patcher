@@ -362,7 +362,7 @@ class HardwarePatchsetDetection:
         """
         Determine if WhateverGreen.kext is missing
         """
-        return utilities.check_kext_loaded("as.vit9696.WhateverGreen") is False
+        return not utilities.check_kext_loaded("as.vit9696.WhateverGreen")
 
 
     @cache
@@ -593,6 +593,15 @@ class HardwarePatchsetDetection:
         return requirements, device_properties
 
 
+    def _required_unpatch_sip_configs(self) -> list[str]:
+        """
+        SIP configurations required to mount and bless the root volume during revert
+        """
+        if self._xnu_major >= os_data.big_sur.value:
+            return sip_data.system_integrity_protection.root_patch_sip_big_sur
+        return sip_data.system_integrity_protection.root_patch_sip_mojave
+
+
     def _handle_sip_breakdown(self, requirements: dict, required_sip_configs: list[str]) -> dict:
         """
         Handle SIP breakdown
@@ -629,6 +638,8 @@ class HardwarePatchsetDetection:
                 os_build         = self._os_build,
                 global_constants = self._constants
             )
+            if self._os_version:
+                item._os_version = self._os_version
             # During validation, don't skip missing items
             # This is to ensure we can validate all files
             if self._validation is False:
@@ -661,6 +672,11 @@ class HardwarePatchsetDetection:
                 requires_kernel_debug_kit = True
             if item.required_amfi_level() > highest_amfi_level:
                 highest_amfi_level = item.required_amfi_level()
+
+        # Reverting still mounts and blesses the root volume, which requires SIP lowered
+        # even when no patchsets apply; an empty list would falsely pass csr_decode().
+        if not required_sip_configs:
+            required_sip_configs = self._required_unpatch_sip_configs()
 
         if self._validation is False:
             if requires_metallib_support_pkg is True:

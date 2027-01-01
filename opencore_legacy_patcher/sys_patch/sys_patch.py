@@ -1013,16 +1013,15 @@ class PatchSysVolume:
                     continue
                 for install_patch_directory in required_patches[patch][method_type]:
                     for install_file in required_patches[patch][method_type][install_patch_directory]:
-                        try:
-                            if required_patches[patch][method_type][install_patch_directory][install_file] in DynamicPatchset:
-                                required_patches[patch][method_type][install_patch_directory][install_file] = self._resolve_dynamic_patchset(required_patches[patch][method_type][install_patch_directory][install_file])
-                        except TypeError:
-                            pass
+                        patch_value = required_patches[patch][method_type][install_patch_directory][install_file]
+                        if isinstance(patch_value, DynamicPatchset):
+                            patch_value = self._resolve_dynamic_patchset(patch_value)
+                            required_patches[patch][method_type][install_patch_directory][install_file] = patch_value
 
-                        source_file = required_patches[patch][method_type][install_patch_directory][install_file] + install_patch_directory + "/" + install_file
+                        source_file = patch_value + install_patch_directory + "/" + install_file
 
                         # Check whether to source from root
-                        if not required_patches[patch][method_type][install_patch_directory][install_file].startswith("/"):
+                        if not patch_value.startswith("/"):
                             source_file = source_files_path + "/" + source_file
                         if not Path(source_file).exists():
                             raise Exception(f"Failed to find {source_file}")

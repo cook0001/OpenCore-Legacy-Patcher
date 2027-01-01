@@ -237,6 +237,7 @@ class BuildGraphicsAudio:
                     self.gfx0_path = device.pci_path
                     logging.info(f"- Set GFX0 Device Path: {self.gfx0_path}")
                     self.computer.dgpu.device_id = device.device_id
+                    self.computer.dgpu.device_id_unspoofed = device.device_id_unspoofed
                     self.device_id = device.device_id
                     logging.info(f"- Found GPU Arch: {device.arch}")
                     if device.arch in [device_probe.AMD.Archs.Navi]:
@@ -369,14 +370,17 @@ class BuildGraphicsAudio:
                 })
         elif self.constants.imac_model == "Navi":
             logging.info("- Adding Navi Spoofing Patches")
-            navi_backlight_path = backlight_path+"/Pci(0x0,0x0)/Pci(0x0,0x0)"
-            self.config["DeviceProperties"]["Add"][navi_backlight_path] = {
+            navi_props = {
                 "ATY,bin_image": binascii.unhexlify(video_bios_data.RX5500XT_64K),
                 "shikigva": 128,
                 "unfairgva": 1,
                 "rebuild-device-tree": 1,
                 "enable-gva-support": 1
             }
+            navi_backlight_path = backlight_path + "/Pci(0x0,0x0)/Pci(0x0,0x0)"
+            self.config["DeviceProperties"]["Add"][navi_backlight_path] = dict(navi_props)
+            if self.constants.custom_model and self.model == "iMac11,2":
+                self.config["DeviceProperties"]["Add"]["PciRoot(0x0)/Pci(0x3,0x0)/Pci(0x0,0x0)/Pci(0x0,0x0)/Pci(0x0,0x0)"] = dict(navi_props)
             logging.info(f"- Adding AMD RX5500XT boot-args")
             self.config["NVRAM"]["Add"]["7C436110-AB2A-4BBB-A880-FE41995C9F82"]["boot-args"] += " agdpmod=pikera applbkl=3"
 
@@ -533,7 +537,7 @@ class BuildGraphicsAudio:
                 if self.gfx0_path not in self.config["DeviceProperties"]["Add"] or "agdpmod" not in self.config["DeviceProperties"]["Add"][self.gfx0_path]:
                     self.config["DeviceProperties"]["Add"][self.gfx0_path] = {"agdpmod": "vit9696"}
 
-        if self.model.startswith("iMac14,1"):
+        if self.model in ("iMac14,1", "iMac14,4"):
             # Ensure that agdpmod is applied to iMac14,x with iGPU only
             self.config["DeviceProperties"]["Add"]["PciRoot(0x0)/Pci(0x2,0x0)"] = {"agdpmod": "vit9696"}
 

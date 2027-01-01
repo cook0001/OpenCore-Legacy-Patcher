@@ -57,7 +57,7 @@ class ChunklistVerification:
 
         self.error_msg:     str = ""
         self.current_chunk: int = 0
-        self.total_chunks:  int = len(self.chunks)
+        self.total_chunks:  int = len(self.chunks) if self.chunks is not None else 0
 
         self.status: ChunklistStatus = ChunklistStatus.IN_PROGRESS
 

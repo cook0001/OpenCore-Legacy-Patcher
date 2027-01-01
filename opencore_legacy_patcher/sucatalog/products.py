@@ -66,7 +66,7 @@ class CatalogProducts:
         except KeyError:
             pass
 
-        if any([version, build]) is None:
+        if version is None or build is None:
             return {}
 
         return {
@@ -264,10 +264,20 @@ class CatalogProducts:
         products_copy = list(version_map.values())
 
         # Remove EOL versions (older than n-3)
-        for installer in products:
-            if installer["Version"].split(".")[0] < supported_versions[-4].value:
-                if installer in products_copy:
-                    products_copy.pop(products_copy.index(installer))
+        if len(supported_versions) >= 4:
+            try:
+                cutoff_major = int(supported_versions[-4].value)
+            except ValueError:
+                cutoff_major = None
+            if cutoff_major is not None:
+                for installer in products:
+                    try:
+                        installer_major = int(str(installer["Version"]).split(".")[0])
+                    except (ValueError, TypeError):
+                        continue
+                    if installer_major < cutoff_major:
+                        if installer in products_copy:
+                            products_copy.pop(products_copy.index(installer))
 
         return products_copy
 
@@ -422,7 +432,14 @@ class CatalogProducts:
 
             _products.append(_product_map)
 
-        _products = sorted(_products, key=lambda x: x["Version"])
+        def _version_sort_key(item: dict):
+            ver = str(item.get("Version", "0.0.0"))
+            try:
+                return (1, packaging.version.parse(ver), ver)
+            except packaging.version.InvalidVersion:
+                return (0, packaging.version.parse("0"), ver)
+
+        _products = sorted(_products, key=_version_sort_key)
 
         return _products
 

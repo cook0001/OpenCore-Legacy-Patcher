@@ -1240,51 +1240,22 @@ class aquantia_ids:
 
 class marvell_ids:
     MarvelYukonEthernet = [
-        # AppleYukon2.kext IDs
-        # AppleYukon2 supports 2 vendors (Marvell and SysKonnect)
-        0x9E00,
-        0x2100,
-        0x9E00,
-        0x2200,
-        0x9E00,
-        0x8100,
-        0x9E00,
-        0x8200,
-        0x9E00,
-        0x9100,
-        0x9E00,
-        0x9200,
-        0x9000,
-        0x2100,
-        0x9000,
-        0x2200,
-        0x9000,
-        0x8100,
-        0x9000,
-        0x8200,
-        0x9000,
-        0x9100,
-        0x9000,
-        0x9200,
-        0x9E00,
-        0x2200,
-        0x9E00,
-        0x2200,
+        # AppleYukon2.kext primary device IDs for vendor 0x11AB (Marvell)
+        0x4365,  # Yukon 88E804A
+        0x4360,  # Yukon 88E804X
+        0x435A,  # Yukon 88E804Y
+        0x4354,  # Yukon 88E804Z
+        0x4362,  # Yukon 88E8053
+        0x4363,  # Yukon 88E8055
+        0x436A,  # Yukon 88E8055-B0
     ]
 
 
 class syskonnect_ids:
     MarvelYukonEthernet = [
-        # AppleYukon2.kext IDs
-        # AppleYukon2 supports 2 vendors (Marvell and SysKonnect)
-        0x4365,
-        0x4360,
-        0x435A,
-        0x4354,
-        0x4362,
-        0x4363,
-        0x00BA,
-        0x436A,
+        # AppleYukon2.kext primary device IDs for vendor 0x1148 (SysKonnect)
+        0x9E00,  # SK-9E2x/9E8x/9E9x / Yukon 88E8061/88E8062
+        0x9000,  # SK-9S2x/9S8x/9S9x
     ]
 
 

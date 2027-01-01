@@ -121,6 +121,7 @@ def check_firewire(model):
     elif model.startswith("MacBookAir"):
         if smbios_data.smbios_dictionary[model]["CPU Generation"] < cpu_data.CPUGen.sandy_bridge.value:
             return False
+        return True
     elif model.startswith("MacBook"):
         return False
     else:

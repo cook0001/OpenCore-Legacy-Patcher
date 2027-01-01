@@ -278,7 +278,7 @@ class CheckProperties:
             model = self.constants.custom_model
         else:
             model = self.constants.computer.real_model
-            gpu_archs = [gpu.arch for gpu in self.constants.computer.gpus]
+            gpu_archs = [gpu.arch for gpu in self.constants.computer.gpus if getattr(gpu, "class_code", 0) != 0xFFFFFFFF]
 
         if not gpu_archs:
             gpu_archs = smbios_data.smbios_dictionary.get(model, {}).get("Stock GPUs", [])
@@ -292,6 +292,46 @@ class CheckProperties:
                 return True
 
         return False
+
+    def host_has_gmux(self) -> bool:
+        """
+        Check if target model has switchable dual GPUs (GMUX), matching efi_builder/graphics_audio.py
+        """
+        model = self.constants.custom_model if self.constants.custom_model else getattr(self.constants.computer, "real_model", "")
+        return "Switchable GPUs" in smbios_data.smbios_dictionary.get(model, {})
+
+    def host_has_3rd_party_nvme(self) -> bool:
+        """
+        Check if host has a non-Apple NVMe SSD, or allow opt-in when building for another model.
+        Matches efi_builder/storage.py.
+        """
+        if self.constants.custom_model:
+            return True
+
+        storage = getattr(self.constants.computer, "storage", None) or []
+        return any(
+            isinstance(controller, device_probe.NVMeController) and controller.vendor_id != 0x106b
+            for controller in storage
+        )
+
+    def host_supports_wake_on_wlan(self) -> bool:
+        """
+        Check if host or target model uses a Broadcom card handled by AirportBrcmFixup.
+        Matches efi_builder/networking/wireless.py.
+        """
+        wifi = getattr(self.constants.computer, "wifi", None)
+        if not self.constants.custom_model and wifi:
+            if not isinstance(wifi, device_probe.Broadcom):
+                return False
+            if wifi.chipset == device_probe.Broadcom.Chipsets.AirportBrcmNIC:
+                return bool(self.constants.allow_brcm_fixup)
+            return wifi.chipset == device_probe.Broadcom.Chipsets.AirPortBrcm4360
+
+        model = self.constants.custom_model if self.constants.custom_model else getattr(self.constants.computer, "real_model", "")
+        wireless_model = smbios_data.smbios_dictionary.get(model, {}).get("Wireless Model")
+        if wireless_model == device_probe.Broadcom.Chipsets.AirportBrcmNIC:
+            return bool(self.constants.allow_brcm_fixup)
+        return wireless_model == device_probe.Broadcom.Chipsets.AirPortBrcm4360
 
 class PayloadMount:
 

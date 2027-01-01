@@ -330,7 +330,13 @@ class BuildFirmware:
             affected_smbios = ["MacPro6,1", "MacPro7,1", "iMacPro1,1"]
             if self.model not in affected_smbios:
                 # If MacPro6,1 host spoofs, we can safely enable it
-                if self.constants.override_smbios in affected_smbios or generate_smbios.set_smbios_model_spoof(self.model) in affected_smbios:
+                if self.constants.override_smbios != "Default":
+                    resolved_spoof = self.constants.override_smbios
+                elif self.constants.allow_native_spoofs is True:
+                    resolved_spoof = self.model
+                else:
+                    resolved_spoof = generate_smbios.set_smbios_model_spoof(self.model)
+                if resolved_spoof in affected_smbios:
                     support.BuildSupport(self.model, self.constants, self.config).enable_kext("AppleMCEReporterDisabler.kext", self.constants.mce_version, self.constants.mce_path)
 
 

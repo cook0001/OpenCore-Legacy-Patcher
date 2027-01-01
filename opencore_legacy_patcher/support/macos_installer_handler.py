@@ -5,6 +5,7 @@ macos_installer_handler.py: Handler for local macOS installers
 import logging
 import math
 import os
+import packaging.version
 import plistlib
 import re
 import shlex
@@ -716,8 +717,15 @@ class LocalInstallerCatalog:
                 }
             })
 
-        # Sort Applications by version
-        application_list = {k: v for k, v in sorted(application_list.items(), key=lambda item: item[1]["Version"])}
+        # Sort Applications by semantic version
+        def _version_sort_key(item):
+            ver = str(item[1].get("Version", ""))
+            try:
+                return (1, packaging.version.parse(ver), ver)
+            except packaging.version.InvalidVersion:
+                return (0, packaging.version.parse("0"), ver)
+
+        application_list = {k: v for k, v in sorted(application_list.items(), key=_version_sort_key)}
         return application_list
 
 

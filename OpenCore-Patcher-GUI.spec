@@ -20,6 +20,8 @@ block_cipher = None
 datas = [
    ('payloads.dmg', '.'),
    ('Universal-Binaries.dmg', '.'),
+   ('LICENSE.txt', '.'),
+   ('docs/LICENSE.md', 'docs'),
    ('opencore_legacy_patcher/wx_gui/credits.html', 'opencore_legacy_patcher/wx_gui'),
 ]
 
@@ -85,4 +87,5 @@ app = BUNDLE(coll,
                 "BuildMachineOSBuild": subprocess.run(["/usr/bin/sw_vers", "-buildVersion"], stdout=subprocess.PIPE, stderr=subprocess.STDOUT).stdout.decode().strip(),
                 "NSPrincipalClass": "NSApplication",
                 "CFBundleIconName": "oclp",
+                "NSRemovableVolumesUsageDescription": "OpenCore Legacy Patcher needs access to removable volumes to create macOS installers and install OpenCore to USB drives.",
              })

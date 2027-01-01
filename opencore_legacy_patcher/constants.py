@@ -217,7 +217,7 @@ class Constants:
 
         ## FeatureUnlock Settings
         self.fu_status:    bool = False  # Enable FeatureUnlock
-        self.fu_arguments: str  = None   # Set FeatureUnlock arguments
+        self.fu_arguments: Optional[str] = None   # Set FeatureUnlock arguments
 
         ## Security Settings
         self.sip_status:     bool = True  #  System Integrity Protection
@@ -270,7 +270,7 @@ class Constants:
         self.allow_3rd_party_drives: bool = True  #  Allow ThridPartyDrives quirk
         self.allow_nvme_fixing:      bool = True  #  Allow NVMe Kernel Space Patches
         self.apfs_trim_timeout:      bool = True  #  Set APFS Trim timeout
-        self.custom_sip_value:        int = None  #  Set custom SIP value
+        self.custom_sip_value: Optional[str] = None  #  Set custom SIP value
 
         ## Non-Metal OS support
         self.legacy_accel_support = [

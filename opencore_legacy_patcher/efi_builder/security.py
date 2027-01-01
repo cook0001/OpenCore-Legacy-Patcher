@@ -50,7 +50,7 @@ class BuildSecurity:
                 support.BuildSupport(self.model, self.constants, self.config).enable_kext("AutoPkgInstaller.kext", self.constants.autopkg_version, self.constants.autopkg_path)
             if self.constants.custom_sip_value:
                 logging.info(f"- Setting SIP value to: {self.constants.custom_sip_value}")
-                self.config["NVRAM"]["Add"]["7C436110-AB2A-4BBB-A880-FE41995C9F82"]["csr-active-config"] = utilities.string_to_hex(self.constants.custom_sip_value.lstrip("0x"))
+                self.config["NVRAM"]["Add"]["7C436110-AB2A-4BBB-A880-FE41995C9F82"]["csr-active-config"] = int(self.constants.custom_sip_value, 16).to_bytes(4, "little")
             elif self.constants.sip_status is False:
                 logging.info("- Set SIP to allow Root Volume patching")
                 self.config["NVRAM"]["Add"]["7C436110-AB2A-4BBB-A880-FE41995C9F82"]["csr-active-config"] = binascii.unhexlify("03080000")
@@ -98,6 +98,6 @@ class BuildSecurity:
             build_support.enable_kext("CoreTrustAnchor.kext", self.constants.coretrust_anchor_version, self.constants.coretrust_anchor_path)
             build_support.enable_kext("PatchCraftAnchor.kext", self.constants.patchcraft_anchor_version, self.constants.patchcraft_anchor_path)
 
-        if smbios_data.smbios_dictionary[self.model]["Max OS Supported"] < os_data.os_data.sonoma:
+        if smbios_data.smbios_dictionary[self.model]["Max OS Supported"] < os_data.os_data.tahoe:
             logging.info("- Enabling AMFIPass")
             support.BuildSupport(self.model, self.constants, self.config).enable_kext("AMFIPass.kext", self.constants.amfipass_version, self.constants.amfipass_path)

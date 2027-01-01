@@ -150,6 +150,13 @@ class BuildStorage:
                 # - APPLE SSD AP0128H, AP0256H, etc
                 # - APPLE SSD AP0128J, AP0256J, etc
                 support.BuildSupport(self.model, self.constants, self.config).enable_kext("IOS3XeFamily.kext", self.constants.s3x_nvme_version, self.constants.s3x_nvme_path)
+        elif self.constants.allow_nvme_fixing is True:
+            # Drives and PCI paths are unknown when building for another Mac, so
+            # enable NVMeFix with -nvmefaspm (NVMeFix ignores native Apple controllers).
+            logging.info("- Enabling 3rd Party NVMe power management")
+            if "-nvmefaspm" not in self.config["NVRAM"]["Add"]["7C436110-AB2A-4BBB-A880-FE41995C9F82"]["boot-args"].split():
+                self.config["NVRAM"]["Add"]["7C436110-AB2A-4BBB-A880-FE41995C9F82"]["boot-args"] += " -nvmefaspm"
+            support.BuildSupport(self.model, self.constants, self.config).enable_kext("NVMeFix.kext", self.constants.nvmefix_version, self.constants.nvmefix_path)
 
         # Restore S1X/S3X NVMe support removed in 14.0 Beta 2
         # Apple's usage of the S1X and S3X is quite sporadic and inconsistent, so we'll try a catch all for units with NVMe drives
@@ -186,7 +193,7 @@ class BuildStorage:
         # With macOS Monterey, Apple's SDXC driver requires the system to support VT-D
         # However pre-Ivy Bridge don't support this feature
         if smbios_data.smbios_dictionary[self.model]["CPU Generation"] <= cpu_data.CPUGen.sandy_bridge.value:
-            if (self.constants.computer.sdxc_controller and not self.constants.custom_model) or (self.model.startswith("MacBookPro8") or self.model.startswith("Macmini5")):
+            if (not self.constants.custom_model and self.constants.computer and self.constants.computer.sdxc_controller) or (self.model.startswith("MacBookPro8") or self.model.startswith("Macmini5")):
                 support.BuildSupport(self.model, self.constants, self.config).enable_kext("BigSurSDXC.kext", self.constants.bigsursdxc_version, self.constants.bigsursdxc_path)
 
 

@@ -12,6 +12,7 @@ from pathlib import Path
 from typing import Optional
 
 from .. import constants
+from ..support import utilities
 from ..sys_patch.patchsets import HardwarePatchsetDetection, HardwarePatchsetValidation
 from ..wx_gui import gui_support, gui_strings
 
@@ -73,12 +74,13 @@ class SysPatchDisplayPanel(wx.Panel):
             gui_support.RestartHost(self.app).restart(message=gui_strings.SYS_PATCH["no_new_reboot"])
 
     def _render_summary(self, patches: dict, patchset: Optional[dict] = None) -> None:
-        can_unpatch = not patches.get(HardwarePatchsetValidation.UNPATCHING_NOT_POSSIBLE, True)
+        detection_details = patches
+        can_unpatch = not detection_details.get(HardwarePatchsetValidation.UNPATCHING_NOT_POSSIBLE, True)
         applicable = [
-            patch for patch in patches
-            if not patch.startswith("Settings") and not patch.startswith("Validation") and patches[patch] is True
+            patch for patch in detection_details
+            if not patch.startswith("Settings") and not patch.startswith("Validation") and detection_details[patch] is True
         ]
-        repatch_blocked = patches.get(HardwarePatchsetValidation.REPATCHING_NOT_SUPPORTED) is True
+        repatch_blocked = detection_details.get(HardwarePatchsetValidation.REPATCHING_NOT_SUPPORTED) is True
         if not applicable and not repatch_blocked:
             logging.info("No applicable patches available")
             patches = {}
@@ -107,6 +109,25 @@ class SysPatchDisplayPanel(wx.Panel):
             lbl = wx.StaticText(scroll, label=gui_strings.SYS_PATCH["none_required"])
             lbl.SetFont(gui_support.font_factory(13, wx.FONTWEIGHT_NORMAL))
             body.Add(lbl, 0, wx.ALL, 8)
+            has_root_patches = bool(self.constants.computer.oclp_sys_version) or utilities.check_seal() is False
+            if self.constants.computer.oclp_sys_version and self.constants.computer.oclp_sys_date:
+                date_parts = self.constants.computer.oclp_sys_date.split(" @")
+                date_str = date_parts[0] if len(date_parts) == 2 else ""
+                hist_hdr = wx.StaticText(scroll, label=gui_strings.SYS_PATCH["last_patched"])
+                hist_hdr.SetFont(gui_support.font_factory(13, wx.FONTWEIGHT_BOLD))
+                body.Add(hist_hdr, 0, wx.TOP | wx.LEFT, 8)
+                hist_val = wx.StaticText(scroll, label=f"{self.constants.computer.oclp_sys_version}, {date_str}")
+                hist_val.SetFont(gui_support.font_factory(12, wx.FONTWEIGHT_NORMAL))
+                hist_val.SetForegroundColour(wx.Colour(128, 128, 128))
+                body.Add(hist_val, 0, wx.TOP | wx.LEFT, 4)
+            if has_root_patches and not can_unpatch and detection_details.get(HardwarePatchsetValidation.SIP_ENABLED) is True:
+                blk_hdr = wx.StaticText(scroll, label="Cannot revert due to the following reason:")
+                blk_hdr.SetFont(gui_support.font_factory(13, wx.FONTWEIGHT_BOLD))
+                body.Add(blk_hdr, 0, wx.TOP | wx.LEFT | wx.BOTTOM, 8)
+                reason = wx.StaticText(scroll, label=f"• {HardwarePatchsetValidation.SIP_ENABLED.split('Validation: ')[1]}")
+                reason.SetFont(gui_support.font_factory(12, wx.FONTWEIGHT_NORMAL))
+                reason.Wrap(540)
+                body.Add(reason, 0, wx.LEFT | wx.BOTTOM, 8)
         else:
             if no_new_patches:
                 lbl = wx.StaticText(scroll, label=gui_strings.SYS_PATCH["already_installed"])
@@ -157,7 +178,7 @@ class SysPatchDisplayPanel(wx.Panel):
 
         revert_btn = wx.Button(step, label=gui_strings.SYS_PATCH["revert_button"], size=(175, 32))
         revert_btn.SetFont(gui_support.font_factory(13, wx.FONTWEIGHT_NORMAL))
-        revert_btn.Bind(wx.EVT_BUTTON, lambda event: self.app.navigate("sys_patch_start", patches=patches, action="revert"))
+        revert_btn.Bind(wx.EVT_BUTTON, lambda event: self.app.navigate("sys_patch_start", patches=detection_details, action="revert"))
         btn_row.Add(revert_btn, 0, wx.RIGHT, 10)
 
         ret_btn = wx.Button(step, label=gui_strings.NAV["return_main"], size=(165, 32))

@@ -22,7 +22,8 @@ from ..support import (
 from ..datasets import (
     smbios_data,
     cpu_data,
-    model_array
+    model_array,
+    os_data
 )
 
 
@@ -109,6 +110,12 @@ class BuildSMBIOS:
 
         if self.constants.allow_oc_everywhere is False or self.constants.allow_native_spoofs is True:
             self.config["#Revision"]["Spoofed-Model"] = f"{self.spoofed_model} - {self.constants.serial_settings}"
+            # Keep Board ID exemption active whenever the presented Board ID's SMBIOS is dropped before Tahoe
+            # (e.g. Minimal/Moderate/Advanced spoofing to iMacPro1,1, Macmini8,1, MacBookAir8,1, MacBookPro14,x, iMac18,3)
+            spoof_max_os = smbios_data.smbios_dictionary.get(self.spoofed_model, {}).get("Max OS Supported")
+            if self.constants.serial_settings != "None" and (spoof_max_os is None or spoof_max_os < os_data.os_data.tahoe):
+                logging.info(f"- Enabling Board ID exemption patch for spoofed model {self.spoofed_model}")
+                support.BuildSupport(self.model, self.constants, self.config).get_item_by_kv(self.config["Booter"]["Patch"], "Comment", "Skip Board ID check")["Enabled"] = True
 
         if self.constants.serial_settings == "Moderate":
             logging.info("- Using Moderate SMBIOS patching")

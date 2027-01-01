@@ -38,11 +38,12 @@ class HardwareVariantGraphicsSubclass(StrEnum):
 
 class BaseHardware(BasePatchset):
 
-    def __init__(self, xnu_major, xnu_minor, os_build, global_constants: Constants) -> None:
+    def __init__(self, xnu_major, xnu_minor, os_build, global_constants: Constants, os_version: str = "") -> None:
         super().__init__()
         self._xnu_major = xnu_major
         self._xnu_minor = xnu_minor
         self._os_build  = os_build
+        self._os_version = os_version or getattr(global_constants, "detected_os_version", "")
         self._constants = global_constants
         self._computer  = global_constants.computer
 

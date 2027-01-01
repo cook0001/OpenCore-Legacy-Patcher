@@ -1,10 +1,10 @@
 > [!IMPORTANT]
 > **Independent Fork Disclaimer:** This repository (`cook0001/OpenCore-Legacy-Patcher`, published via [oclp.patchcraft.dev](https://oclp.patchcraft.dev/)) is an **independent, unofficial fork** of official upstream [dortania/OpenCore-Legacy-Patcher](https://github.com/dortania/OpenCore-Legacy-Patcher).
-> This fork and its maintainer (Daniel Cook / `@cook0001`, PatchCraft) are independent and **not affiliated with, endorsed by, sponsored by, or supported by Dortania, Dhinak G, Mykola Grymalyuk, or Apple Inc.**
+> This fork and its maintainer (Daniel Cook / `@cook0001`, PatchCraft) are independent and **not affiliated with, endorsed by, sponsored by, or supported by Dortania, Dhinak G, Mykola Grymalyuk, Albert Steinhof, BridgePatcher, or Apple Inc.**
 >
 > * Official upstream releases and documentation: [dortania/OpenCore-Legacy-Patcher](https://github.com/dortania/OpenCore-Legacy-Patcher)
 > * Bug reports, questions, and support requests for builds from this fork must be filed on [cook0001/OpenCore-Legacy-Patcher Issues](https://github.com/cook0001/OpenCore-Legacy-Patcher/issues). Do not ask Dortania or official upstream support channels for support with this fork.
-> * Attribution ([BSD 4-Clause](./LICENSE.txt)): *This product includes software developed by Dortania and OpenCore Legacy Patcher contributors.*
+> * Attribution ([BSD 4-Clause](./LICENSE.txt)): *This product includes software developed by Dortania and OpenCore Legacy Patcher contributors.* *This product includes software developed by Albert Steinhof and BridgePatcher contributors.*
 > * **Open source & transparency:** All source code is public and contains no malware. Anyone is welcome to inspect, audit, or build any part of the code from source at any time (see [SOURCE.md](./SOURCE.md)).
 
 <div align="center">
@@ -151,6 +151,12 @@ Automated third-party scanner tracking (including documented false positives and
 
 ### Fork Contributors & Hardware Testers
 
+* [Albert Steinhof](https://github.com/albert-steinhof) and [BridgePatcher](https://github.com/bridgepatcher/BridgePatcher) contributors (including [@borderxngel](https://github.com/borderxngel))
+  * Selected non-T2 fixes ported under BSD 4-Clause: macOS 27+ KDK filtering, zero-patchset revert and SIP fallback handling, AppleDB catalog parse error handling and newest-first display, external-build 3rd Party NVMe power management, and Settings hardware gating
+* [Christian Hick (@cphick-bridge)](https://github.com/cphick-bridge)
+  * `AirPortAtheros40-Tahoe` 1.0.3 and `IO80211ElCap` 2.0.2 AR9380 Tahoe WPA2-PSK-SHA256, HT40, and roam/reconnect fixes
+* [herb2k](https://github.com/herb2k/DASDBypass)
+  * Reverse-engineering and fix analysis for the `AppleKeyStore-Tahoe` 1.3.0 Class C handle/selector fix
 * [Sergio Vagni (@Giovagni)](https://github.com/Giovagni)
   * Haswell (`MacBookPro11,1`, Iris 5100) ANGLE Metal shader/compiler root-cause diagnosis ([chrome-oclp-gpu-fix](https://github.com/Giovagni/chrome-oclp-gpu-fix)) and `libAngleMetalCompat.dylib` hardware verification
 * [@OKonnel](https://github.com/OKonnel)

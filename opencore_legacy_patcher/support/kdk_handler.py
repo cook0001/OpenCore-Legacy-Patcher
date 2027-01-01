@@ -32,6 +32,18 @@ KDK_API_LINK:     str  = "https://dortania.github.io/KdkSupportPkg/manifest.json
 KDK_ASSET_LIST:   list = None
 
 
+def _supported_kdk_version(version: str) -> bool:
+    """
+    Return True when KDKs for this macOS version are usable (Ventura through Tahoe).
+    macOS 27 and newer require Apple Silicon, so their KDKs must never be offered.
+    """
+    try:
+        kernel_major = os_data.os_conversion.os_to_kernel(str(version))
+    except (TypeError, ValueError, IndexError):
+        return False
+    return os_data.os_data.ventura <= kernel_major <= os_data.os_data.tahoe
+
+
 class KernelDebugKitObject:
     """
     Library for querying and downloading Kernel Debug Kits (KDK) for macOS
@@ -244,7 +256,19 @@ class KernelDebugKitObject:
             logging.info("Could not fetch KDK list")
             return None
 
-        KDK_ASSET_LIST = results.json()
+        try:
+            raw_entries = results.json()
+        except ValueError:
+            logging.error("KDK API returned invalid JSON")
+            return None
+        if not isinstance(raw_entries, list):
+            logging.error("KDK API returned unexpected format")
+            return None
+
+        KDK_ASSET_LIST = [
+            entry for entry in raw_entries
+            if isinstance(entry, dict) and entry.get("version") and _supported_kdk_version(entry["version"])
+        ]
 
         return KDK_ASSET_LIST
 
@@ -265,9 +289,15 @@ class KernelDebugKitObject:
             host_version = self.host_version
 
         parsed_version = cast(packaging.version.Version, packaging.version.parse(host_version))
+        target_kernel = os_data.os_conversion.os_to_kernel(host_version)
 
-        if os_data.os_conversion.os_to_kernel(str(parsed_version.major)) < os_data.os_data.ventura:
+        if target_kernel < os_data.os_data.ventura:
             self.error_msg = "KDKs are not required for macOS Monterey or older"
+            logging.warning(f"{self.error_msg}")
+            return
+
+        if target_kernel > os_data.os_data.tahoe:
+            self.error_msg = f"KDKs for macOS {host_version} are not supported (macOS 27 and newer require Apple Silicon)"
             logging.warning(f"{self.error_msg}")
             return
 

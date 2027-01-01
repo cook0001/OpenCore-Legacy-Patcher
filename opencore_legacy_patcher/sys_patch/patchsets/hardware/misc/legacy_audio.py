@@ -65,7 +65,7 @@ class LegacyAudio(BaseHardware):
                                       "iMac12,1",
                                       "iMac12,2",
                                       "MacPro3,1"
-        ] and utilities.check_kext_loaded("as.vit9696.AppleALC") is False)
+        ] and not utilities.check_kext_loaded("as.vit9696.AppleALC"))
 
 
     def native_os(self) -> bool:
@@ -86,7 +86,7 @@ class LegacyAudio(BaseHardware):
 
 
     def requires_kernel_debug_kit(self) -> bool:
-        return self._xnu_major >= os_data.tahoe.value
+        return self._xnu_major >= os_data.ventura.value
 
 
     def _missing_gop_patches(self) -> dict:

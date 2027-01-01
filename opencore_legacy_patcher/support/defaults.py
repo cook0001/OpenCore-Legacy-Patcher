@@ -122,6 +122,10 @@ class GenerateDefaults:
             else:
                 self.constants.allow_nvme_fixing = True
 
+        if not self.host_is_target:
+            # Drives cannot be detected when building for another model; let the user opt in via Settings
+            self.constants.allow_nvme_fixing = False
+
         # Check if running in RecoveryOS
         self.constants.recovery_status = utilities.check_recovery()
 
@@ -259,6 +263,18 @@ class GenerateDefaults:
         """
         Misc probe
         """
+        if self.model in smbios_data.smbios_dictionary:
+            model_info = smbios_data.smbios_dictionary[self.model]
+            if (
+                model_info["Max OS Supported"] < os_data.os_data.tahoe
+                and model_info.get("SecureBootModel") is None
+            ):
+                # Non-T2 Macs dropped before macOS Tahoe require root patching
+                # (e.g. ModernAudio AppleHDA.kext on Tahoe and/or Legacy USB 1.1 on Ventura+)
+                self.constants.sip_status = False
+                self.constants.secure_status = False
+                self.constants.disable_cs_lv = True
+
         if self.host_is_target:
             if self.constants.computer.usb_controllers:
                 if self.model in smbios_data.smbios_dictionary:
@@ -355,6 +371,7 @@ class GenerateDefaults:
                 device_probe.NVIDIA.Archs.Fermi,
                 device_probe.NVIDIA.Archs.Maxwell,
                 device_probe.NVIDIA.Archs.Pascal,
+                device_probe.AMD.Archs.R500,
                 device_probe.AMD.Archs.TeraScale_1,
                 device_probe.AMD.Archs.TeraScale_2,
             ]:
@@ -461,6 +478,11 @@ class GenerateDefaults:
         self.constants.disable_cs_lv = False
 
 
+    _NULLABLE_GUI_TYPES = {
+        "custom_sip_value": str,
+        "fu_arguments": str,
+    }
+
     def _load_gui_defaults(self) -> None:
         """
         Load GUI defaults from global settings
@@ -485,20 +507,43 @@ class GenerateDefaults:
             if not key.startswith("GUI:"):
                 continue
 
-            constants_key = key.replace("GUI:", "")
+            constants_key = key.removeprefix("GUI:")
 
             if plist[key] == "PYTHON_NONE_VALUE":
                 plist[key] = None
 
             if hasattr(self.constants, constants_key):
-                # Check if type is different
-                original_type = type(getattr(self.constants, constants_key))
-                new_type = type(plist[key])
-                if original_type != new_type:
-                    logging.error(f"Global settings type mismatch for {constants_key}: {original_type} vs {new_type}")
+                current_value = getattr(self.constants, constants_key)
+                expected_type = self._NULLABLE_GUI_TYPES.get(constants_key, type(current_value))
+                new_value = plist[key]
+                new_type = type(new_value)
+
+                if new_value is None:
+                    if constants_key not in self._NULLABLE_GUI_TYPES and current_value is not None:
+                        logging.error(f"Global settings type mismatch for {constants_key}: {expected_type} vs {new_type}")
+                        logging.error(f"Removing {key} from global settings")
+                        global_settings.GlobalEnviromentSettings().delete_property(key)
+                        continue
+                elif new_type is not expected_type:
+                    logging.error(f"Global settings type mismatch for {constants_key}: {expected_type} vs {new_type}")
                     logging.error(f"Removing {key} from global settings")
                     global_settings.GlobalEnviromentSettings().delete_property(key)
                     continue
 
-                logging.info(f"Setting {constants_key} to {plist[key]}")
-                setattr(self.constants, constants_key, plist[key])
+                if constants_key == "custom_sip_value" and new_value is not None:
+                    stripped = new_value.strip()
+                    hex_digits = stripped[2:] if stripped.startswith(("0x", "0X")) else stripped
+                    parsed_sip = (
+                        int(hex_digits, 16)
+                        if hex_digits and all(c in "0123456789abcdefABCDEF" for c in hex_digits)
+                        else -1
+                    )
+                    if not 0 < parsed_sip <= 0xFFFFFFFF:
+                        logging.error(f"Invalid global settings value for {constants_key}: {new_value!r}")
+                        logging.error(f"Removing {key} from global settings")
+                        global_settings.GlobalEnviromentSettings().delete_property(key)
+                        continue
+                    new_value = hex(parsed_sip)
+
+                logging.info(f"Setting {constants_key} to {new_value}")
+                setattr(self.constants, constants_key, new_value)

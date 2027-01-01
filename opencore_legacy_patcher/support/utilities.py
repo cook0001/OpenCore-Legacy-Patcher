@@ -526,13 +526,210 @@ def check_if_root_is_apfs_snapshot():
     return is_snapshotted
 
 
-def check_seal():
-    # 'Snapshot Sealed' property is only listed on booted snapshots
-    sealed = subprocess.run(["/usr/sbin/diskutil", "apfs", "list"], stdout=subprocess.PIPE, stderr=subprocess.STDOUT)
-    if "Snapshot Sealed:           Yes" in sealed.stdout.decode():
-        return True
-    else:
-        return False
+def _root_volume_diskutil_info() -> Optional[dict]:
+    try:
+        result = subprocess.run(
+            ["/usr/sbin/diskutil", "info", "-plist", "/"],
+            stdout=subprocess.PIPE,
+            stderr=subprocess.PIPE,
+        )
+    except (OSError, subprocess.SubprocessError):
+        return None
+    if result.returncode != 0 or not result.stdout:
+        return None
+    try:
+        info = plistlib.loads(result.stdout)
+    except (plistlib.InvalidFileException, ValueError, TypeError):
+        return None
+    return info if isinstance(info, dict) else None
+
+
+def _ioreg_snapshot_seal(device_id: Optional[str], snapshot_uuid: Optional[str]) -> Optional[str]:
+    if not device_id and not snapshot_uuid:
+        return None
+    try:
+        result = subprocess.run(
+            ["/usr/sbin/ioreg", "-r", "-c", "AppleAPFSSnapshot", "-d", "1", "-a"],
+            stdout=subprocess.PIPE,
+            stderr=subprocess.PIPE,
+        )
+    except (OSError, subprocess.SubprocessError):
+        return None
+    if result.returncode != 0 or not result.stdout:
+        return None
+    try:
+        entries = plistlib.loads(result.stdout)
+    except (plistlib.InvalidFileException, ValueError, TypeError):
+        return None
+    if not isinstance(entries, list):
+        return None
+
+    def _entry_seal(entry: object) -> Optional[str]:
+        if not isinstance(entry, dict):
+            return None
+        val = entry.get("Sealed")
+        if isinstance(val, str) and val.strip():
+            return val.strip()
+        return None
+
+    if device_id:
+        for entry in entries:
+            if isinstance(entry, dict) and entry.get("BSD Name") == device_id:
+                seal = _entry_seal(entry)
+                if seal is not None:
+                    return seal
+
+    if snapshot_uuid:
+        target_uuid = snapshot_uuid.upper()
+        for entry in entries:
+            if not isinstance(entry, dict):
+                continue
+            bsd_name = entry.get("BSD Name")
+            if device_id and isinstance(bsd_name, str) and bsd_name and bsd_name != device_id:
+                continue
+            entry_uuid = entry.get("UUID")
+            if isinstance(entry_uuid, str) and entry_uuid.strip().upper() == target_uuid:
+                seal = _entry_seal(entry)
+                if seal is not None:
+                    return seal
+
+    return None
+
+
+def _parse_apfs_list_snapshot_seal(
+    output: str,
+    device_id: Optional[str] = None,
+    snapshot_uuid: Optional[str] = None,
+) -> tuple[Optional[str], bool]:
+    blocks: list[dict[str, str]] = []
+    current: Optional[dict[str, str]] = None
+    structured = False
+
+    def _flush() -> None:
+        nonlocal current
+        if current:
+            blocks.append(current)
+        current = None
+
+    for raw_line in output.splitlines():
+        clean = raw_line.lstrip("|+-> \t").strip()
+        if not clean:
+            _flush()
+            continue
+
+        if clean.startswith("Snapshot:"):
+            _flush()
+            current = {"uuid": clean.split(":", 1)[1].strip()}
+            structured = True
+        elif clean.startswith("Snapshot Disk:"):
+            if current is None:
+                current = {}
+            current["disk"] = clean.split(":", 1)[1].strip()
+            structured = True
+        elif clean.startswith("Snapshot Mount Point:"):
+            if current is None:
+                current = {}
+            current["mount_point"] = clean.split(":", 1)[1].strip()
+            structured = True
+        elif clean.startswith("Snapshot Sealed:"):
+            if current is None:
+                current = {}
+            current["sealed"] = clean.split(":", 1)[1].strip()
+        elif clean.startswith(("APFS Volume Disk", "Volume ", "Container ", "APFS Container")):
+            _flush()
+            structured = True
+
+    _flush()
+
+    if not structured:
+        for block in blocks:
+            seal = block.get("sealed")
+            if seal:
+                return seal, False
+        return None, False
+
+    if device_id:
+        for block in blocks:
+            if block.get("disk") == device_id and block.get("sealed"):
+                return block["sealed"], True
+
+    if snapshot_uuid:
+        target_uuid = snapshot_uuid.upper()
+        for block in blocks:
+            if device_id and block.get("disk") and block["disk"] != device_id:
+                continue
+            if block.get("uuid", "").upper() == target_uuid and block.get("sealed"):
+                return block["sealed"], True
+
+    for block in blocks:
+        if device_id and block.get("disk") and block["disk"] != device_id:
+            continue
+        if block.get("mount_point") == "/" and block.get("sealed"):
+            return block["sealed"], True
+
+    return None, True
+
+
+def _apfs_list_snapshot_seal(device_id: Optional[str], snapshot_uuid: Optional[str]) -> tuple[Optional[str], bool]:
+    try:
+        result = subprocess.run(
+            ["/usr/sbin/diskutil", "apfs", "list"],
+            stdout=subprocess.PIPE,
+            stderr=subprocess.STDOUT,
+        )
+    except (OSError, subprocess.SubprocessError):
+        return None, False
+    if result.returncode != 0 or not result.stdout:
+        return None, False
+    text = result.stdout.decode("utf-8", errors="replace")
+    return _parse_apfs_list_snapshot_seal(text, device_id=device_id, snapshot_uuid=snapshot_uuid)
+
+
+def booted_root_seal_state() -> Optional[str]:
+    """
+    Return the APFS seal state ("Yes", "No", "Broken") of the booted root
+    volume or snapshot, or None if it cannot be determined.
+
+    On Big Sur+ booted from an APFS snapshot, `diskutil info -plist /` can report
+    the underlying live volume's seal instead of the booted snapshot's seal. Query
+    AppleAPFSSnapshot in IORegistry first, then the matching block in
+    `diskutil apfs list`, then `diskutil info -plist /`.
+    """
+    info = _root_volume_diskutil_info()
+    is_snapshot = info.get("APFSSnapshot") is True if info is not None else None
+    device_id = (
+        info["DeviceIdentifier"].strip()
+        if isinstance(info, dict) and isinstance(info.get("DeviceIdentifier"), str) and info["DeviceIdentifier"].strip()
+        else None
+    )
+    snapshot_uuid = None
+    if isinstance(info, dict):
+        for key in ("APFSSnapshotUUID", "DiskUUID", "VolumeUUID"):
+            val = info.get(key)
+            if isinstance(val, str) and val.strip():
+                snapshot_uuid = val.strip()
+                break
+    info_seal = (
+        info["Sealed"].strip()
+        if isinstance(info, dict) and isinstance(info.get("Sealed"), str) and info["Sealed"].strip()
+        else None
+    )
+
+    if is_snapshot is not False:
+        snap_seal = _ioreg_snapshot_seal(device_id, snapshot_uuid)
+        if snap_seal is not None:
+            return snap_seal
+
+        list_seal, structured = _apfs_list_snapshot_seal(device_id, snapshot_uuid)
+        if list_seal is not None:
+            if structured or list_seal != "No" or info_seal is None:
+                return list_seal
+
+    return info_seal
+
+
+def check_seal() -> bool:
+    return booted_root_seal_state() == "Yes"
 
 def check_filesystem_type():
     # Expected to return 'apfs' or 'hfs'
@@ -542,16 +739,14 @@ def check_filesystem_type():
 
 def csr_decode(os_sip):
     sip_int = py_sip_xnu.SipXnu().get_sip_status().value
-    for i,  current_sip_bit in enumerate(sip_data.system_integrity_protection.csr_values):
-        if sip_int & (1 << i):
-            sip_data.system_integrity_protection.csr_values[current_sip_bit] = True
+    csr_state = {
+        current_sip_bit: bool(sip_int & (1 << i))
+        for i, current_sip_bit in enumerate(sip_data.system_integrity_protection.csr_values)
+    }
 
     # Can be adjusted to whatever OS needs patching
-    sip_needs_change = all(sip_data.system_integrity_protection.csr_values[i] for i in os_sip)
-    if sip_needs_change is True:
-        return False
-    else:
-        return True
+    sip_needs_change = all(csr_state.get(i, False) for i in os_sip)
+    return not sip_needs_change
 
 
 def friendly_hex(integer: int):
@@ -679,23 +874,22 @@ def check_monterey_wifi():
 
 
 def check_metal_support(device_probe, computer):
-    if computer.gpus:
-        for gpu in computer.gpus:
-            if (
-                (gpu.arch in [
-                    device_probe.NVIDIA.Archs.Tesla,
-                    device_probe.NVIDIA.Archs.Fermi,
-                    device_probe.NVIDIA.Archs.Maxwell,
-                    device_probe.NVIDIA.Archs.Pascal,
-                    device_probe.AMD.Archs.TeraScale_1,
-                    device_probe.AMD.Archs.TeraScale_2,
-                    device_probe.Intel.Archs.Iron_Lake,
-                    device_probe.Intel.Archs.Sandy_Bridge
-                    ]
-                )
-            ):
-                return False
-    return True
+    non_metal_archs = (
+        device_probe.NVIDIA.Archs.Tesla,
+        device_probe.NVIDIA.Archs.Fermi,
+        device_probe.NVIDIA.Archs.Maxwell,
+        device_probe.NVIDIA.Archs.Pascal,
+        device_probe.AMD.Archs.R500,
+        device_probe.AMD.Archs.TeraScale_1,
+        device_probe.AMD.Archs.TeraScale_2,
+        device_probe.Intel.Archs.GMA_X3100,
+        device_probe.Intel.Archs.Iron_Lake,
+        device_probe.Intel.Archs.Sandy_Bridge,
+    )
+    active_gpus = [gpu for gpu in (computer.gpus or []) if getattr(gpu, "class_code", 0) != 0xFFFFFFFF]
+    if not active_gpus:
+        return True
+    return any(gpu.arch not in non_metal_archs for gpu in active_gpus)
 
 
 def check_filevault_skip():
@@ -752,8 +946,8 @@ def patching_status(os_sip, os):
     fv_enabled = True  #   FileVault
     dosdude_patched = True
 
-    gen6_kext = "/System/Library/Extension/AppleIntelHDGraphics.kext"
-    gen7_kext = "/System/Library/Extension/AppleIntelHD3000Graphics.kext"
+    gen6_kext = "/System/Library/Extensions/AppleIntelHDGraphics.kext"
+    gen7_kext = "/System/Library/Extensions/AppleIntelHD3000Graphics.kext"
 
 
     sbm_enabled = check_secure_boot_level()

@@ -142,11 +142,8 @@ class PatcherValidation:
                 if install_type in patchset[patch_core]:
                     for install_directory in patchset[patch_core][install_type]:
                         for install_file in patchset[patch_core][install_type][install_directory]:
-                            try:
-                                if patchset[patch_core][install_type][install_directory][install_file] in DynamicPatchset:
-                                    continue
-                            except TypeError:
-                                pass
+                            if isinstance(patchset[patch_core][install_type][install_directory][install_file], DynamicPatchset):
+                                continue
 
                             # Technically there is nothing wrong with using a .framework with OVERWRITE, but it's a good indicator of a mistake
                             if install_type in [PatchType.OVERWRITE_SYSTEM_VOLUME, PatchType.OVERWRITE_DATA_VOLUME]:

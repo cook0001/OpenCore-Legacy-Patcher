@@ -107,12 +107,19 @@ class macOSInstallerCatalogPanel(wx.Panel):
 
         def _fetch():
             logging.info("Fetching AppleDB products")
-            self.catalog_products = sucatalog.AppleDBProducts(self.constants)
-            if self.catalog_products.data is None:
-                logging.error("Failed to fetch installers from AppleDB")
-                return
-            self.available_installers = self.catalog_products.products
-            self.available_installers_latest = self.catalog_products.latest_products
+            try:
+                self.catalog_products = sucatalog.AppleDBProducts(self.constants)
+                if self.catalog_products.data is None:
+                    logging.error("Failed to fetch installers from AppleDB")
+                    self.available_installers = []
+                    self.available_installers_latest = []
+                    return
+                self.available_installers = self.catalog_products.products
+                self.available_installers_latest = self.catalog_products.latest_products
+            except Exception:
+                logging.exception("Failed to parse installers from AppleDB")
+                self.available_installers = []
+                self.available_installers_latest = []
 
         thread = threading.Thread(target=_fetch)
         thread.start()
@@ -144,6 +151,8 @@ class macOSInstallerCatalogPanel(wx.Panel):
         self.list.InsertColumn(4, "Release Date", width=110)
 
         installers = self.available_installers_latest if not show_full else self.available_installers
+        # Catalog is sorted oldest to newest; display newest macOS releases at the top
+        installers = list(reversed(installers or []))
         if installers:
             locale.setlocale(locale.LC_TIME, "")
             logging.info(f"Available installers from AppleDB ({'All entries' if show_full else 'Latest only'}):")
@@ -162,9 +171,6 @@ class macOSInstallerCatalogPanel(wx.Panel):
                 dlg.ShowModal()
             finally:
                 dlg.Destroy()
-
-        if not show_full:
-            self.list.Select(-1)
 
         self.list.Bind(wx.EVT_LIST_ITEM_DESELECTED, self._on_select_list)
         self.list.Bind(wx.EVT_LIST_ITEM_SELECTED, self._on_select_list)
@@ -188,6 +194,10 @@ class macOSInstallerCatalogPanel(wx.Panel):
         self.select_button.SetDefault()
         self.select_button.Disable()
         btn_row.Add(self.select_button, 0, wx.RIGHT, 10)
+
+        if not show_full and installers:
+            self.list.Select(0)
+            self._on_select_list(None)
 
         ret_btn = wx.Button(step, label=gui_strings.NAV["return_main"], size=(170, 30))
         ret_btn.SetFont(gui_support.font_factory(13, wx.FONTWEIGHT_NORMAL))

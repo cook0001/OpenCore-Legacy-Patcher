@@ -71,6 +71,13 @@ class USB11Controller(BaseHardware):
         return HardwareVariant.MISCELLANEOUS
 
 
+    def requires_kernel_debug_kit(self) -> bool:
+        """
+        Replacing BootKC IOUSBHostFamily.kext and its PlugIns requires a KDK on Ventura+
+        """
+        return self._xnu_major >= os_data.ventura.value
+
+
     def _base_patches(self) -> dict:
         """
         Base patches for USB 1.1 Controller

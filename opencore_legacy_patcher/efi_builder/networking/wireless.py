@@ -54,16 +54,17 @@ class BuildWirelessNetworking:
             if self.computer.wifi.chipset in [device_probe.Broadcom.Chipsets.AirportBrcmNIC, device_probe.Broadcom.Chipsets.AirPortBrcm4360]:
                 self._modern_wireless()
             # This works around OCLP spoofing the Wifi card and therefore unable to actually detect the correct device
-            if self.computer.wifi.chipset == device_probe.Broadcom.Chipsets.AirportBrcmNIC and self.constants.validate is False and self.computer.wifi.country_code:
+            if self.computer.wifi.chipset == device_probe.Broadcom.Chipsets.AirportBrcmNIC:
                 if self.constants.allow_brcm_fixup is True:
                     support.BuildSupport(self.model, self.constants, self.config).enable_kext("AirportBrcmFixup.kext", self.constants.airportbcrmfixup_version, self.constants.airportbcrmfixup_path)
-                    logging.info(f"- Setting Wireless Card's Country Code: {self.computer.wifi.country_code}")
-                    if self.computer.wifi.pci_path:
-                        arpt_path = self.computer.wifi.pci_path
-                        logging.info(f"- Found ARPT device at {arpt_path}")
-                        self.config["DeviceProperties"]["Add"][arpt_path] = {"brcmfx-country": self.computer.wifi.country_code}
-                    else:
-                        self.config["NVRAM"]["Add"]["7C436110-AB2A-4BBB-A880-FE41995C9F82"]["boot-args"] += f" brcmfx-country={self.computer.wifi.country_code}"
+                    if self.constants.validate is False and self.computer.wifi.country_code:
+                        logging.info(f"- Setting Wireless Card's Country Code: {self.computer.wifi.country_code}")
+                        if self.computer.wifi.pci_path:
+                            arpt_path = self.computer.wifi.pci_path
+                            logging.info(f"- Found ARPT device at {arpt_path}")
+                            self.config["DeviceProperties"]["Add"][arpt_path] = {"brcmfx-country": self.computer.wifi.country_code}
+                        else:
+                            self.config["NVRAM"]["Add"]["7C436110-AB2A-4BBB-A880-FE41995C9F82"]["boot-args"] += f" brcmfx-country={self.computer.wifi.country_code}"
                 else:
                     logging.info("- Skipping AirportBrcmFixup and country code override (disabled in settings)")
             elif self.computer.wifi.chipset == device_probe.Broadcom.Chipsets.AirPortBrcm4360:
@@ -173,7 +174,7 @@ class BuildWirelessNetworking:
             else:
                 if self.model in ("iMac7,1", "iMac8,1", "MacPro3,1", "MacBookPro4,1"):
                     arpt_path = "PciRoot(0x0)/Pci(0x1C,0x4)/Pci(0x0,0x0)"
-                elif self.model in ("iMac13,1", "iMac13,2"):
+                elif self.model in ("iMac13,1", "iMac13,2", "iMac13,3"):
                     arpt_path = "PciRoot(0x0)/Pci(0x1C,0x3)/Pci(0x0,0x0)"
                 elif self.model in ("MacPro4,1", "MacPro5,1"):
                     arpt_path = "PciRoot(0x0)/Pci(0x1C,0x5)/Pci(0x0,0x0)"

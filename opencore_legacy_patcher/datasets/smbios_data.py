@@ -579,7 +579,7 @@ smbios_dictionary = {
         "FirmwareFeatures": "0x8FFAFF06E",
         "SecureBootModel": "j230k",
         "CPU Generation": cpu_data.CPUGen.ice_lake.value,
-        "Max OS Supported": os_data.os_data.max_os,
+        "Max OS Supported": os_data.os_data.sequoia,
         "Wireless Model": device_probe.Broadcom.Chipsets.AppleBCMWLANBusInterfacePCIe,
         "Bluetooth Model": bluetooth_data.bluetooth_data.UART,
         "Screen Size": 13,
@@ -767,7 +767,6 @@ smbios_dictionary = {
         "Wireless Model": device_probe.Broadcom.Chipsets.AirPortBrcm43224,
         "Bluetooth Model": bluetooth_data.bluetooth_data.BRCM2046,
         "Screen Size": 15,  # Shipped with 17 as well
-        "Switchable GPUs": True,
         "UGA Graphics": True,
         "Ethernet Chipset": "Marvell",
         "Stock GPUs": [
@@ -787,7 +786,6 @@ smbios_dictionary = {
         "Wireless Model": device_probe.Broadcom.Chipsets.AirPortBrcm43224,
         "Bluetooth Model": bluetooth_data.bluetooth_data.BRCM2046,
         "Screen Size": 15,  # Shipped with 17 as well
-        "Switchable GPUs": True,
         "UGA Graphics": True,
         "Ethernet Chipset": "Marvell",
         "Stock GPUs": [
@@ -887,7 +885,6 @@ smbios_dictionary = {
         "Wireless Model": device_probe.Broadcom.Chipsets.AirPortBrcm4331,
         "Bluetooth Model": bluetooth_data.bluetooth_data.BRCM2046,
         "Screen Size": 15,
-        "Switchable GPUs": True,
         "Ethernet Chipset": "Nvidia",
         "nForce Chipset": True,
         "Stock GPUs": [
@@ -988,7 +985,6 @@ smbios_dictionary = {
         "Ethernet Chipset": "Broadcom",
         "Stock GPUs": [
             device_probe.Intel.Archs.Sandy_Bridge,
-            device_probe.AMD.Archs.TeraScale_2
         ],
         "Stock Storage": [
             "SATA 2.5",
@@ -1361,7 +1357,7 @@ smbios_dictionary = {
         "FirmwareFeatures": "0x8FD8FF426",
         "SecureBootModel": "j680",
         "CPU Generation": cpu_data.CPUGen.coffee_lake.value,
-        "Max OS Supported": os_data.os_data.max_os,
+        "Max OS Supported": os_data.os_data.sequoia,
         "Wireless Model": device_probe.Broadcom.Chipsets.AppleBCMWLANBusInterfacePCIe,
         "Bluetooth Model": bluetooth_data.bluetooth_data.UART,
         "Screen Size": 15,
@@ -1381,7 +1377,7 @@ smbios_dictionary = {
         "FirmwareFeatures": "0x8FD8FF426",
         "SecureBootModel": "j132",
         "CPU Generation": cpu_data.CPUGen.coffee_lake.value,
-        "Max OS Supported": os_data.os_data.max_os,
+        "Max OS Supported": os_data.os_data.sequoia,
         "Wireless Model": device_probe.Broadcom.Chipsets.AppleBCMWLANBusInterfacePCIe,
         "Bluetooth Model": bluetooth_data.bluetooth_data.UART,
         "Screen Size": 13,
@@ -1399,7 +1395,7 @@ smbios_dictionary = {
         "FirmwareFeatures": "0x8FD8FF426",
         "SecureBootModel": "j780",
         "CPU Generation": cpu_data.CPUGen.coffee_lake.value,
-        "Max OS Supported": os_data.os_data.max_os,
+        "Max OS Supported": os_data.os_data.sequoia,
         "Wireless Model": device_probe.Broadcom.Chipsets.AppleBCMWLANBusInterfacePCIe,
         "Bluetooth Model": bluetooth_data.bluetooth_data.UART,
         "Screen Size": 15,
@@ -1419,7 +1415,7 @@ smbios_dictionary = {
         "FirmwareFeatures": "0x8FD8FF426",
         "SecureBootModel": "j213",
         "CPU Generation": cpu_data.CPUGen.coffee_lake.value,
-        "Max OS Supported": os_data.os_data.max_os,
+        "Max OS Supported": os_data.os_data.sequoia,
         "Wireless Model": device_probe.Broadcom.Chipsets.AppleBCMWLANBusInterfacePCIe,
         "Bluetooth Model": bluetooth_data.bluetooth_data.UART,
         "Screen Size": 13,
@@ -1475,7 +1471,7 @@ smbios_dictionary = {
         "FirmwareFeatures": "0x8FDAFF066",
         "SecureBootModel": "j223",
         "CPU Generation": cpu_data.CPUGen.coffee_lake.value,
-        "Max OS Supported": os_data.os_data.max_os,
+        "Max OS Supported": os_data.os_data.sequoia,
         "Wireless Model": device_probe.Broadcom.Chipsets.AppleBCMWLANBusInterfacePCIe,
         "Bluetooth Model": bluetooth_data.bluetooth_data.UART,
         "Screen Size": 13,
@@ -1785,7 +1781,7 @@ smbios_dictionary = {
         "FirmwareFeatures": "0x8FD8FF466",
         "SecureBootModel": "j174",
         "CPU Generation": cpu_data.CPUGen.coffee_lake.value,
-        "Max OS Supported": os_data.os_data.max_os,
+        "Max OS Supported": os_data.os_data.sequoia,
         "Wireless Model": device_probe.Broadcom.Chipsets.AppleBCMWLANBusInterfacePCIe,
         "Bluetooth Model": bluetooth_data.bluetooth_data.UART,
         "Ethernet Chipset": "Broadcom",
@@ -2078,6 +2074,7 @@ smbios_dictionary = {
         "nForce Chipset": True,
         "Socketed GPUs": "MXM",
         "Stock GPUs": [
+            device_probe.NVIDIA.Archs.Tesla,
             device_probe.AMD.Archs.TeraScale_1,
         ],
         "Stock Storage": [
@@ -2096,6 +2093,7 @@ smbios_dictionary = {
         "nForce Chipset": True,
         "Socketed GPUs": "MXM",
         "Stock GPUs": [
+            device_probe.NVIDIA.Archs.Tesla,
             device_probe.AMD.Archs.TeraScale_1,
         ],
         "Stock Storage": [
@@ -2114,6 +2112,7 @@ smbios_dictionary = {
         "nForce Chipset": True,
         "Socketed GPUs": "MXM",
         "Stock GPUs": [
+            device_probe.NVIDIA.Archs.Tesla,
             device_probe.AMD.Archs.TeraScale_1,
         ],
         "Stock Storage": [
@@ -2169,7 +2168,6 @@ smbios_dictionary = {
         "Ethernet Chipset": "Broadcom",
         "Socketed GPUs": "MXM",
         "Stock GPUs": [
-            device_probe.AMD.Archs.TeraScale_1,
             device_probe.AMD.Archs.TeraScale_2,
         ],
         "Stock Storage": [
@@ -2378,6 +2376,7 @@ smbios_dictionary = {
         "Stock GPUs": [
             device_probe.Intel.Archs.Haswell,
             device_probe.AMD.Archs.Legacy_GCN_7000,
+            device_probe.AMD.Archs.Legacy_GCN_9000,
         ],
         "Stock Storage": [
             "SATA 3.5",
@@ -2397,6 +2396,7 @@ smbios_dictionary = {
         "Stock GPUs": [
             device_probe.Intel.Archs.Haswell,
             device_probe.AMD.Archs.Legacy_GCN_7000,
+            device_probe.AMD.Archs.Legacy_GCN_9000,
         ],
         "Stock Storage": [
             "SATA 3.5",
@@ -2564,9 +2564,9 @@ smbios_dictionary = {
         "FirmwareFeatures": "0x8FD8FF576",
         "SecureBootModel": None,
         "CPU Generation": cpu_data.CPUGen.coffee_lake.value,
-        "Max OS Supported": os_data.os_data.max_os,
+        "Max OS Supported": os_data.os_data.sequoia,
         "Wireless Model": device_probe.Broadcom.Chipsets.AppleBCMWLANBusInterfacePCIe,
-        "Bluetooth Model": bluetooth_data.bluetooth_data.UART,
+        "Bluetooth Model": bluetooth_data.bluetooth_data.BRCM20703,
         "Ethernet Chipset": "Broadcom",
         "Dual DisplayPort Display": True,
         "Stock GPUs": [
@@ -2585,9 +2585,9 @@ smbios_dictionary = {
         "FirmwareFeatures": "0x8FD8FF576",
         "SecureBootModel": None,
         "CPU Generation": cpu_data.CPUGen.coffee_lake.value,
-        "Max OS Supported": os_data.os_data.max_os,
+        "Max OS Supported": os_data.os_data.sequoia,
         "Wireless Model": device_probe.Broadcom.Chipsets.AppleBCMWLANBusInterfacePCIe,
-        "Bluetooth Model": bluetooth_data.bluetooth_data.UART,
+        "Bluetooth Model": bluetooth_data.bluetooth_data.BRCM20703,
         "Ethernet Chipset": "Broadcom",
         "Dual DisplayPort Display": True,
         "Stock GPUs": [
@@ -2606,9 +2606,9 @@ smbios_dictionary = {
         "FirmwareFeatures": "0x8FD8FF576",
         "SecureBootModel": None,
         "CPU Generation": cpu_data.CPUGen.coffee_lake.value,
-        "Max OS Supported": os_data.os_data.max_os,
+        "Max OS Supported": os_data.os_data.sequoia,
         "Wireless Model": device_probe.Broadcom.Chipsets.AppleBCMWLANBusInterfacePCIe,
-        "Bluetooth Model": bluetooth_data.bluetooth_data.UART,
+        "Bluetooth Model": bluetooth_data.bluetooth_data.BRCM20703,
         "Ethernet Chipset": "Broadcom",
         "Dual DisplayPort Display": True,
         "Stock GPUs": [
@@ -2693,7 +2693,7 @@ smbios_dictionary = {
         "FirmwareFeatures": "0xFD8FF53E",
         "SecureBootModel": "j137",
         "CPU Generation": cpu_data.CPUGen.skylake.value,
-        "Max OS Supported": os_data.os_data.max_os,
+        "Max OS Supported": os_data.os_data.sequoia,
         "Wireless Model": device_probe.Broadcom.Chipsets.AppleBCMWLANBusInterfacePCIe,
         "Bluetooth Model": bluetooth_data.bluetooth_data.UART,
         "Ethernet Chipset": "Aquantia",

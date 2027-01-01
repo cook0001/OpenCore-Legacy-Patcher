@@ -422,7 +422,8 @@ class SettingsPanel(wx.Panel):
                     "type": "checkbox",
                     "value": self.constants.allow_nvme_fixing,
                     "variable": "allow_nvme_fixing",
-                    "description": ["Enable non-stock NVMe power management in macOS."],
+                    "description": ["Enable non-stock NVMe power management in macOS (for external builds, enable only if the target Mac has a non-Apple NVMe SSD)."],
+                    "condition": gui_support.CheckProperties(self.constants).host_has_3rd_party_nvme(),
                 },
                 "3rd Party SATA PM": {
                     "type": "checkbox",
@@ -442,6 +443,7 @@ class SettingsPanel(wx.Panel):
                     "value": self.constants.enable_wake_on_wlan,
                     "variable": "enable_wake_on_wlan",
                     "description": ["Only applies to BCM943224, 331, 360 and 3602 chipsets."],
+                    "condition": gui_support.CheckProperties(self.constants).host_supports_wake_on_wlan(),
                 },
                 "Allow AirportBrcmFixup": {
                     "type": "checkbox",
@@ -460,13 +462,14 @@ class SettingsPanel(wx.Panel):
                     "value": self.constants.disable_tb,
                     "variable": "disable_tb",
                     "description": ["Workaround for MacBookPro11,x with faulty PCHs."],
-                    "condition": target_model in ["MacBookPro11,1", "MacBookPro11,2", "MacBookPro11,3"],
+                    "condition": target_model in ["MacBookPro11,1", "MacBookPro11,2", "MacBookPro11,3", "MacBookPro11,4", "MacBookPro11,5"],
                 },
                 "Windows GMUX": {
                     "type": "checkbox",
                     "value": self.constants.dGPU_switch,
                     "variable": "dGPU_switch",
                     "description": ["Expose iGPU in Windows on dual-GPU MacBooks."],
+                    "condition": gui_support.CheckProperties(self.constants).host_has_gmux(),
                 },
                 "Disable CPUFriend": {
                     "type": "checkbox",
@@ -481,7 +484,7 @@ class SettingsPanel(wx.Panel):
                     "constants_variable": "allow_ts2_accel",
                     "description": ["Enable AMD TeraScale 2 GPU acceleration on MacBookPro8,2 / 8,3."],
                     "override_function": self._update_global_settings,
-                    "condition": self.constants.computer.real_model in ["MacBookPro8,2", "MacBookPro8,3"],
+                    "condition": target_model in ["MacBookPro8,2", "MacBookPro8,3"],
                 },
             },
             "Security": {
@@ -514,7 +517,7 @@ class SettingsPanel(wx.Panel):
                     "choices": ["Enabled", "Partial", "Disabled"],
                     "value": self._fu_value_label(),
                     "variable": "",
-                    "description": ["Configure FeatureUnlock level (lower if experiencing memory instability)."],
+                    "description": ["Configure FeatureUnlock level (may cause Control Center crashes, missing menu bar items, or memory instability)."],
                     "override_function": self.fu_selection_click,
                 },
                 "Hibernation Work-around": {
@@ -872,7 +875,9 @@ class SettingsPanel(wx.Panel):
             global_settings.GlobalEnviromentSettings().write_property("GUI:imac_model", self.constants.imac_model)
         else:
             self.constants.imac_vendor = "None"
+            self.constants.imac_model = ""
             self.constants.metal_build = False
+            global_settings.GlobalEnviromentSettings().write_property("GUI:imac_model", self.constants.imac_model)
         global_settings.GlobalEnviromentSettings().write_property("GUI:imac_vendor", self.constants.imac_vendor)
         global_settings.GlobalEnviromentSettings().write_property("GUI:metal_build", self.constants.metal_build)
 
