@@ -385,6 +385,107 @@ class PayloadMountAndCoreTrustMigrationTests(unittest.TestCase):
             starter.start_auto_patch()
             prompt_mock.assert_called_once_with(coretrust_migration=True)
 
+    def test_recover_stuck_tahoe_setup_assistant_gates_and_kills_deadlocked_pid(self):
+        c = constants.Constants()
+        c.detected_os = os_data.os_data.sequoia
+        starter = auto_start.StartAutomaticPatching(c)
+
+        # Pre-Tahoe and unset detected_os exit immediately without probing Metal or processes.
+        with mock.patch.object(starter, "_has_metal_device", side_effect=AssertionError("should not probe")):
+            self.assertFalse(starter._recover_stuck_tahoe_setup_assistant())
+            c.detected_os = None
+            self.assertFalse(starter._recover_stuck_tahoe_setup_assistant())
+
+        c.detected_os = os_data.os_data.tahoe
+
+        # Tahoe with Metal exits without enumerating Setup Assistant.
+        with (
+            mock.patch.object(starter, "_has_metal_device", return_value=True),
+            mock.patch.object(starter, "_find_setup_assistant_pids", side_effect=AssertionError("should not pgrep")),
+        ):
+            self.assertFalse(starter._recover_stuck_tahoe_setup_assistant())
+
+        # Tahoe without Metal but Setup Assistant still interactive (no bookend texture failure) -> do not kill.
+        with (
+            mock.patch.object(starter, "_has_metal_device", return_value=False),
+            mock.patch.object(starter, "_find_setup_assistant_pids", side_effect=[[4242], []]),
+            mock.patch.object(starter, "_is_setup_assistant_stuck_on_bookend", return_value=False),
+            mock.patch.object(auto_start.time, "sleep"),
+            mock.patch.object(auto_start.os, "kill") as kill_mock,
+        ):
+            self.assertFalse(starter._recover_stuck_tahoe_setup_assistant())
+            kill_mock.assert_not_called()
+
+        # Tahoe without Metal and confirmed exit-bookend deadlock -> sends SIGKILL.
+        with (
+            mock.patch.object(starter, "_has_metal_device", return_value=False),
+            mock.patch.object(starter, "_find_setup_assistant_pids", side_effect=[[4242], []]),
+            mock.patch.object(starter, "_is_setup_assistant_stuck_on_bookend", return_value=True),
+            mock.patch.object(auto_start.time, "sleep"),
+            mock.patch.object(auto_start.os, "kill") as kill_mock,
+        ):
+            self.assertTrue(starter._recover_stuck_tahoe_setup_assistant())
+            kill_mock.assert_called_once_with(4242, auto_start.signal.SIGKILL)
+
+    def test_is_setup_assistant_stuck_on_bookend_requires_both_markers(self):
+        stuck_log = (
+            "2026-12-31 17:32:41.000 Df Setup Assistant[4242:1] Buddy is ready to exit\n"
+            "2026-12-31 17:32:42.200 E  Setup Assistant[4242:1] [com.apple.macbuddy:bookend] Fail to create texture!\n"
+            "2026-12-31 17:32:42.201 Df Setup Assistant[4242:1] [com.apple.macbuddy:bookend] Waiting for background data\n"
+        )
+        interactive_only_log = (
+            "2026-12-31 17:32:40.000 Df Setup Assistant[4242:1] [com.apple.macbuddy:bookend] Fail to create texture!\n"
+        )
+        exit_only_log = (
+            "2026-12-31 17:32:41.000 Df Setup Assistant[4242:1] Buddy is ready to exit\n"
+        )
+
+        with mock.patch.object(
+            auto_start.subprocess,
+            "run",
+            return_value=types.SimpleNamespace(returncode=0, stdout=stuck_log),
+        ):
+            self.assertTrue(auto_start.StartAutomaticPatching._is_setup_assistant_stuck_on_bookend(4242))
+
+        with mock.patch.object(
+            auto_start.subprocess,
+            "run",
+            return_value=types.SimpleNamespace(returncode=0, stdout=interactive_only_log),
+        ):
+            self.assertFalse(auto_start.StartAutomaticPatching._is_setup_assistant_stuck_on_bookend(4242))
+
+        with mock.patch.object(
+            auto_start.subprocess,
+            "run",
+            return_value=types.SimpleNamespace(returncode=0, stdout=exit_only_log),
+        ):
+            self.assertFalse(auto_start.StartAutomaticPatching._is_setup_assistant_stuck_on_bookend(4242))
+
+    def test_start_auto_patch_runs_setup_assistant_recovery_before_dialogs(self):
+        c = constants.Constants()
+        c.detected_os = os_data.os_data.tahoe
+        c.computer = types.SimpleNamespace(real_model="MacPro6,1", oclp_version=c.patcher_version)
+        starter = auto_start.StartAutomaticPatching(c)
+        call_order: list[str] = []
+
+        def fake_recover():
+            call_order.append("recover")
+            return True
+
+        def fake_should_check(_constants):
+            call_order.append("update_check")
+            return False
+
+        with (
+            mock.patch.object(starter, "_recover_stuck_tahoe_setup_assistant", side_effect=fake_recover),
+            mock.patch.object(auto_start.updates.CheckBinaryUpdates, "should_auto_check", side_effect=fake_should_check),
+            mock.patch.object(auto_start.utilities, "check_seal", return_value=False),
+            mock.patch.object(starter, "_determine_if_versions_match", return_value=False),
+        ):
+            starter.start_auto_patch()
+
+        self.assertEqual(call_order, ["recover", "update_check"])
+
 
 if __name__ == "__main__":
     unittest.main()

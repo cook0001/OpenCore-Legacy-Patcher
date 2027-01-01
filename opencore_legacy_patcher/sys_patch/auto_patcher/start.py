@@ -2,9 +2,14 @@
 start.py: Start automatic patching of host
 """
 
+import ctypes
 import logging
+import os
 import plistlib
+import signal
 import subprocess
+import sys
+import time
 import webbrowser
 
 import packaging.version
@@ -30,8 +35,169 @@ class StartAutomaticPatching:
     Start automatic patching of host
     """
 
+    SETUP_ASSISTANT_PROCESS_NAME = "Setup Assistant"
+    SETUP_ASSISTANT_BOOKEND_POLL_INTERVAL = 1.0
+    SETUP_ASSISTANT_BOOKEND_MAX_WAIT = 15.0
+    SETUP_ASSISTANT_LOG_WINDOW = "15m"
+    SETUP_ASSISTANT_EXIT_MARKERS = (
+        "Buddy is ready to exit",
+        "Setup Assistant is transitioning to the desktop now",
+        "Wrote minibuddy launch setting: false",
+        "Cleared minibuddy launch setting",
+    )
+
     def __init__(self, global_constants: constants.Constants):
         self.constants: constants.Constants = global_constants
+
+
+    @staticmethod
+    def _has_metal_device() -> bool:
+        """
+        Return True when Metal reports a default GPU device (or on non-macOS /
+        indeterminate probes so recovery fails safe).
+        """
+        if sys.platform != "darwin":
+            return True
+        try:
+            metal = ctypes.CDLL("/System/Library/Frameworks/Metal.framework/Metal")
+            create_default = metal.MTLCreateSystemDefaultDevice
+            create_default.argtypes = []
+            create_default.restype = ctypes.c_void_p
+            device = create_default()
+            if device:
+                try:
+                    objc = ctypes.CDLL("/usr/lib/libobjc.A.dylib")
+                    objc_release = objc.objc_release
+                    objc_release.argtypes = [ctypes.c_void_p]
+                    objc_release.restype = None
+                    objc_release(device)
+                except Exception:
+                    pass
+                return True
+            return False
+        except Exception as exc:
+            logging.warning(f"- Unable to probe Metal device availability: {exc}")
+            return True
+
+
+    @classmethod
+    def _find_setup_assistant_pids(cls) -> list[int]:
+        try:
+            result = subprocess.run(
+                ["/usr/bin/pgrep", "-u", str(os.geteuid()), "-x", cls.SETUP_ASSISTANT_PROCESS_NAME],
+                stdout=subprocess.PIPE,
+                stderr=subprocess.PIPE,
+                text=True,
+                timeout=5,
+            )
+        except Exception as exc:
+            logging.warning(f"- Unable to check running Setup Assistant processes: {exc}")
+            return []
+
+        if result.returncode != 0:
+            return []
+
+        pids: list[int] = []
+        for line in result.stdout.splitlines():
+            line = line.strip()
+            if line.isdigit():
+                pids.append(int(line))
+        return pids
+
+
+    @classmethod
+    def _is_setup_assistant_stuck_on_bookend(cls, pid: int) -> bool:
+        predicate = (
+            f'processID == {pid} AND ('
+            f'subsystem == "com.apple.macbuddy" '
+            f'OR eventMessage CONTAINS "Buddy is ready to exit" '
+            f'OR eventMessage CONTAINS "Setup Assistant is transitioning to the desktop now" '
+            f'OR eventMessage CONTAINS "minibuddy launch setting"'
+            f')'
+        )
+        try:
+            result = subprocess.run(
+                [
+                    "/usr/bin/log",
+                    "show",
+                    "--last",
+                    cls.SETUP_ASSISTANT_LOG_WINDOW,
+                    "--style",
+                    "compact",
+                    "--predicate",
+                    predicate,
+                ],
+                stdout=subprocess.PIPE,
+                stderr=subprocess.PIPE,
+                text=True,
+                timeout=10,
+            )
+        except Exception as exc:
+            logging.warning(f"- Unable to inspect Setup Assistant unified logs (PID {pid}): {exc}")
+            return False
+
+        if result.returncode != 0 or not result.stdout:
+            return False
+
+        output = result.stdout
+        has_texture_failure = "Fail to create texture" in output
+        has_exit_phase = any(marker in output for marker in cls.SETUP_ASSISTANT_EXIT_MARKERS)
+        return has_texture_failure and has_exit_phase
+
+
+    def _recover_stuck_tahoe_setup_assistant(self) -> bool:
+        """
+        On macOS Tahoe without a Metal device, Setup Assistant's exit Welcome
+        bookend fails to create its Metal background texture and deadlocks
+        fullscreen over the desktop and OCLP prompts while ignoring SIGTERM.
+        If Setup Assistant is confirmed stuck in that exit bookend after
+        finishing all setup stages, terminate it with SIGKILL.
+        """
+        if (self.constants.detected_os or 0) < os_data.os_data.tahoe:
+            return False
+        if self._has_metal_device():
+            return False
+
+        pids = self._find_setup_assistant_pids()
+        if not pids:
+            return False
+
+        logging.info(
+            f"- Detected Tahoe without Metal while Setup Assistant is running (PIDs: {pids}); "
+            "checking for exit bookend deadlock"
+        )
+        deadline = time.monotonic() + self.SETUP_ASSISTANT_BOOKEND_MAX_WAIT
+        while pids:
+            for pid in pids:
+                if not self._is_setup_assistant_stuck_on_bookend(pid):
+                    continue
+                logging.warning(
+                    f"- Setup Assistant (PID {pid}) is stuck on the Tahoe Metal exit bookend; "
+                    "sending SIGKILL to reveal desktop and patcher prompts"
+                )
+                try:
+                    os.kill(pid, signal.SIGKILL)
+                except ProcessLookupError:
+                    return True
+                except OSError as exc:
+                    logging.warning(f"- Failed to terminate stuck Setup Assistant (PID {pid}): {exc}")
+                    continue
+
+                exit_deadline = time.monotonic() + 1.0
+                while time.monotonic() < exit_deadline:
+                    if pid not in self._find_setup_assistant_pids():
+                        break
+                    time.sleep(0.1)
+                return True
+
+            remaining = deadline - time.monotonic()
+            if remaining <= 0:
+                break
+            time.sleep(min(self.SETUP_ASSISTANT_BOOKEND_POLL_INTERVAL, remaining))
+            pids = self._find_setup_assistant_pids()
+
+        logging.info("- Setup Assistant exited normally or is not stuck on the exit bookend")
+        return False
 
 
     def start_auto_patch(self):
@@ -54,6 +220,7 @@ class StartAutomaticPatching:
         from ...wx_gui import gui_entry
 
         logging.info("- Starting Automatic Patching")
+        self._recover_stuck_tahoe_setup_assistant()
 
         update_check_failed = False
         skipped_newer_version = None
