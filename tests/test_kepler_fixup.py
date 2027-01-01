@@ -13,6 +13,13 @@ from unittest import mock
 import zipfile
 from pathlib import Path
 
+try:
+    from tests._linux_stubs import install_linux_stubs_if_needed
+except ModuleNotFoundError:
+    from _linux_stubs import install_linux_stubs_if_needed
+
+install_linux_stubs_if_needed()
+
 from opencore_legacy_patcher import constants
 from opencore_legacy_patcher.datasets import example_data, os_data
 from opencore_legacy_patcher.detections import device_probe
