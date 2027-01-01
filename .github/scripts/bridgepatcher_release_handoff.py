@@ -3,9 +3,10 @@
 
 Read-only against bridgepatcher/BridgePatcher: fetches bridgepatcher/constants.py
 from upstream main, compares pinned versions against latest stable releases in
-PatcherSupportPkg, LegacyMacKexts, T2TahoeFixup, and T2-Drivers, and maintains
-one deduplicated handoff issue in cook0001/OpenCore-Legacy-Patcher with
-SHA-256 checksums, release links, and copy-ready handoff snippets.
+PatcherSupportPkg, LegacyMacKexts, Lilu, RestrictEvents, T2TahoeFixup, and
+T2-Drivers, and maintains one deduplicated handoff issue in
+cook0001/OpenCore-Legacy-Patcher with SHA-256 checksums, release links, and
+copy-ready handoff snippets.
 """
 
 from __future__ import annotations
@@ -15,6 +16,7 @@ import base64
 import json
 import os
 import re
+import shlex
 import sys
 import urllib.error
 import urllib.parse
@@ -34,6 +36,8 @@ class TrackedComponent:
     bp_attr: str
     tag_prefix: str = ""
     checksum_asset: str = "SHA256SUMS.txt"
+    retracted_tags: tuple[str, ...] = ()
+    bp_attr_aliases: tuple[str, ...] = ()
 
 
 COMPONENTS: tuple[TrackedComponent, ...] = (
@@ -62,14 +66,41 @@ COMPONENTS: tuple[TrackedComponent, ...] = (
         tag_prefix="CoreTrustAnchor-v",
     ),
     TrackedComponent(
+        name="AirPlayFixup",
+        source_repo="cook0001/LegacyMacKexts",
+        bp_attr="airplay_fixup_version",
+        bp_attr_aliases=("airplayfixup_version",),
+        tag_prefix="AirPlayFixup-v",
+    ),
+    TrackedComponent(
+        name="SetupAssistantFixup",
+        source_repo="cook0001/LegacyMacKexts",
+        bp_attr="setup_assistant_fixup_version",
+        bp_attr_aliases=("setupassistantfixup_version",),
+        tag_prefix="SetupAssistantFixup-v",
+    ),
+    TrackedComponent(
+        name="Lilu",
+        source_repo="cook0001/Lilu",
+        bp_attr="lilu_version",
+    ),
+    TrackedComponent(
+        name="RestrictEvents",
+        source_repo="cook0001/RestrictEvents",
+        bp_attr="restrictevents_version",
+    ),
+    TrackedComponent(
         name="T2TahoeFixup",
         source_repo="cook0001/T2TahoeFixup",
         bp_attr="t2tahoefixup_version",
+        # v1.2.1 was reverted in bridgepatcher/BridgePatcher#1274 (OTA legacy-ticket fallback fixed in v1.2.2).
+        retracted_tags=("v1.2.1",),
     ),
     TrackedComponent(
         name="T2-Drivers",
         source_repo="cook0001/T2-Drivers",
         bp_attr="t2_drivers_version",
+        bp_attr_aliases=("t2drivers_version",),
     ),
 )
 
@@ -81,17 +112,27 @@ def parse_semver_tuple(version_str: str) -> tuple[int, ...]:
     return tuple(parts) if parts else (0,)
 
 
+def parse_version_key(version_str: str) -> tuple[tuple[int, ...], int]:
+    cleaned = version_str.strip().lstrip("vV")
+    base, _, suffix = cleaned.partition("-")
+    parts = [int(p) for p in re.findall(r"\d+", base)]
+    base_tuple = tuple(parts) if parts else (0,)
+    m = re.fullmatch(r"patchcraft\.(\d+)", suffix.strip(), re.IGNORECASE)
+    patchcraft_rev = int(m.group(1)) if m else 0
+    return base_tuple, patchcraft_rev
+
+
 def is_newer_version(candidate: str, current: str | None) -> bool:
     if not candidate:
         return False
     if not current:
         return True
-    c_tup = parse_semver_tuple(candidate)
-    cur_tup = parse_semver_tuple(current)
+    c_tup, c_rev = parse_version_key(candidate)
+    cur_tup, cur_rev = parse_version_key(current)
     max_len = max(len(c_tup), len(cur_tup))
     c_pad = c_tup + (0,) * (max_len - len(c_tup))
     cur_pad = cur_tup + (0,) * (max_len - len(cur_tup))
-    return c_pad > cur_pad
+    return (c_pad, c_rev) > (cur_pad, cur_rev)
 
 
 def extract_version_from_tag(tag: str, tag_prefix: str = "") -> str:
@@ -111,35 +152,42 @@ def is_stable_release_tag(tag: str, tag_prefix: str = "") -> bool:
     low = raw.lower()
     if any(tok in low for tok in ("-test", "-rc", "-beta", "-alpha", "-arm64", "staging-", "diagnostics-")):
         return False
-    return bool(re.fullmatch(r"\d+\.\d+(?:\.\d+)*", ver))
+    return bool(re.fullmatch(r"\d+\.\d+(?:\.\d+)*(?:-patchcraft\.[1-9]\d*)?", ver, re.IGNORECASE))
 
 
 def parse_bp_constants(constants_text: str) -> dict[str, str]:
     found: dict[str, str] = {}
     for comp in COMPONENTS:
-        m = re.search(
-            rf"self\.{re.escape(comp.bp_attr)}\s*(?::\s*str)?\s*=\s*['\"]([^'\"]+)['\"]",
-            constants_text,
-        )
-        if m:
-            found[comp.name] = m.group(1).strip()
+        for attr in (comp.bp_attr, *comp.bp_attr_aliases):
+            m = re.search(
+                rf"(?m)^\s*self\.{re.escape(attr)}\s*(?::\s*str)?\s*=\s*['\"]([^'\"]+)['\"]",
+                constants_text,
+            )
+            if m:
+                found[comp.name] = m.group(1).strip()
+                break
     return found
 
 
 def select_latest_stable_release(
     releases: list[dict[str, Any]], comp: TrackedComponent
 ) -> dict[str, Any] | None:
+    retracted = set(comp.retracted_tags)
+    best: dict[str, Any] | None = None
     for rel in releases:
         if not isinstance(rel, dict) or rel.get("draft") or rel.get("prerelease"):
             continue
         tag = str(rel.get("tag_name") or "").strip()
-        if not is_stable_release_tag(tag, comp.tag_prefix):
+        if tag in retracted or not is_stable_release_tag(tag, comp.tag_prefix):
             continue
-        return {
+        version = extract_version_from_tag(tag, comp.tag_prefix)
+        if best is not None and not is_newer_version(version, best["version"]):
+            continue
+        best = {
             "component": comp.name,
             "source_repo": comp.source_repo,
             "tag": tag,
-            "version": extract_version_from_tag(tag, comp.tag_prefix),
+            "version": version,
             "name": str(rel.get("name") or tag).strip(),
             "url": str(rel.get("html_url") or f"https://github.com/{comp.source_repo}/releases/tag/{tag}"),
             "published_at": str(rel.get("published_at") or rel.get("created_at") or "").strip(),
@@ -147,7 +195,7 @@ def select_latest_stable_release(
             "assets": rel.get("assets") or [],
             "checksum_asset": comp.checksum_asset,
         }
-    return None
+    return best
 
 
 def gh_request(
@@ -272,13 +320,15 @@ def render_handoff_markdown(
             f"New stable release available: **{item['component']} `{item['version']}`** "
             f"({item['url']}). BridgePatcher `main` is currently on `{bp_ver}`."
         )
+        title_arg = shlex.quote(f"Update {item['component']} to {item['version']}")
+        body_arg = shlex.quote(comment_body)
         lines.extend([
             "- Ready-to-run handoff command (review before executing):",
             "```sh",
             f"# Option A: Open an issue on {UPSTREAM_BP_REPO}",
             f"gh issue create -R {UPSTREAM_BP_REPO} \\",
-            f"  --title \"Update {item['component']} to {item['version']}\" \\",
-            f"  --body \"{comment_body}\"",
+            f"  --title {title_arg} \\",
+            f"  --body {body_arg}",
             "```",
             "",
         ])
@@ -379,7 +429,7 @@ def main() -> int:
 
     releases_by_repo: dict[str, list[dict[str, Any]]] = {}
     for repo in sorted({c.source_repo for c in COMPONENTS}):
-        st_rel, rel_data = gh_request("GET", f"https://api.github.com/repos/{repo}/releases?per_page=30", token)
+        st_rel, rel_data = gh_request("GET", f"https://api.github.com/repos/{repo}/releases?per_page=100", token)
         releases_by_repo[repo] = rel_data if st_rel == 200 and isinstance(rel_data, list) else []
 
     pending: list[dict[str, Any]] = []
