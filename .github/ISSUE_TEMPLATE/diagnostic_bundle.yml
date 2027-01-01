@@ -6,6 +6,8 @@ body:
   - type: markdown
     attributes:
       value: |
+        This repository supports **non-T2 Intel Macs only**. For Apple T2 Intel Macs, submit diagnostics on [cook0001/T2-OCLP-RnD](https://github.com/cook0001/T2-OCLP-RnD/issues/1) instead.
+
         Use this form to submit diagnostic data collected with [PatchCraft Diagnostics](https://github.com/cook0001/PatchCraft-Diagnostics/releases/latest):
 
         1. Download the signed macOS app (`PatchCraft-Diagnostics-*.dmg` / `.zip`) or standalone `Collect-PatchCraft-Diagnostics.command` from [PatchCraft Diagnostics Releases](https://github.com/cook0001/PatchCraft-Diagnostics/releases/latest).

@@ -2,7 +2,7 @@ blank_issues_enabled: false
 contact_links:
   - name: OCLP PatchCraft R&D & Downloads
     url: https://oclp.patchcraft.dev/
-    about: Status, hardware tracks, and downloads for the PatchCraft OCLP fork.
-  - name: 2018 T2 Mac Volunteer Diagnostics
-    url: https://github.com/cook0001/OpenCore-Legacy-Patcher/issues/1
-    about: Post 2018 T2 Mac diagnostic bundles in the dedicated tracking issue.
+    about: Status, hardware tracks, and downloads for the PatchCraft OCLP fork (non-T2 Intel Macs).
+  - name: Intel T2 Macs (use T2-OCLP-RnD instead)
+    url: https://github.com/cook0001/T2-OCLP-RnD
+    about: This repository is for non-T2 Intel Macs only. For Intel T2 Macs on macOS Tahoe, use cook0001/T2-OCLP-RnD (https://t2oclp.patchcraft.dev/).
